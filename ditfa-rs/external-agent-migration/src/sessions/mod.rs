@@ -14,6 +14,7 @@ use std::path::PathBuf;
 pub use crate::detect::sessions::ImportedSessionConnectorAttribution;
 pub use crate::detect::sessions::detect_imported_cla_session_connectors;
 pub use crate::detect::sessions::detect_recent_cla_sessions;
+pub use crate::detect::sessions::detect_recent_codex_sessions;
 pub use crate::detect::sessions::detect_recent_cur_sessions;
 use export::load_session_for_import_with_content_sha256;
 pub use ledger::CompletedExternalAgentSessionImport;

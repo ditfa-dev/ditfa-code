@@ -76,7 +76,7 @@ const fn default_project_doc_max_bytes() -> Option<usize> {
 }
 
 fn default_project_doc_fallback_filenames() -> Option<Vec<String>> {
-    Some(Vec::new())
+    Some(vec!["CLAUDE.md".to_string()])
 }
 
 const fn default_hide_agent_reasoning() -> Option<bool> {

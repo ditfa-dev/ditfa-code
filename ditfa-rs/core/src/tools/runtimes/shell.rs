@@ -141,7 +141,22 @@ impl Approvable<ShellRequest> for ShellRuntime {
         req: &'a ShellRequest,
         ctx: ApprovalCtx<'a>,
     ) -> BoxFuture<'a, ReviewDecision> {
-        let keys = self.approval_keys(req);
+        let (sandbox_permissions, additional_permissions) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
+        let approval_id = ctx.command_approval_id();
+        // A cached command approval says nothing about a specific network destination.
+        let keys = if ctx.network_approval_context.is_some() {
+            Vec::new()
+        } else {
+            self.approval_keys(req)
+                .into_iter()
+                .map(|key| ApprovalKey {
+                    sandbox_permissions,
+                    additional_permissions: additional_permissions.clone(),
+                    ..key
+                })
+                .collect()
+        };
         let command = req.command.clone();
         let cwd = req.cwd.clone();
         let environment_id = Some(req.turn_environment.environment_id.clone());
@@ -159,7 +174,7 @@ impl Approvable<ShellRequest> for ShellRuntime {
                     .request_command_approval(
                         turn,
                         call_id,
-                        /*approval_id*/ None,
+                        approval_id,
                         environment_id,
                         command,
                         cwd,
@@ -168,7 +183,7 @@ impl Approvable<ShellRequest> for ShellRuntime {
                         req.exec_approval_requirement
                             .proposed_execpolicy_amendment()
                             .cloned(),
-                        req.additional_permissions.clone(),
+                        additional_permissions,
                         available_decisions,
                     )
                     .await
@@ -182,13 +197,15 @@ impl Approvable<ShellRequest> for ShellRuntime {
         req: &ShellRequest,
         ctx: &ApprovalCtx<'_>,
     ) -> std::io::Result<ApprovalAction> {
+        let (sandbox_permissions, additional_permissions) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
         Ok(ApprovalAction::Shell {
             id: ctx.call_id.to_string(),
             environment_id: req.turn_environment.environment_id.clone(),
             command: req.command.clone(),
             cwd: PathUri::from_abs_path(&req.cwd),
-            sandbox_permissions: req.sandbox_permissions,
-            additional_permissions: req.additional_permissions.clone(),
+            sandbox_permissions,
+            additional_permissions,
             justification: req.justification.clone(),
         })
     }
@@ -197,11 +214,17 @@ impl Approvable<ShellRequest> for ShellRuntime {
         Some(req.exec_approval_requirement.clone())
     }
 
-    fn permission_request_payload(&self, req: &ShellRequest) -> Option<PermissionRequestPayload> {
-        Some(PermissionRequestPayload::bash(
-            req.hook_command.clone(),
-            req.justification.clone(),
-        ))
+    fn permission_request_payload(
+        &self,
+        req: &ShellRequest,
+        ctx: &ApprovalCtx<'_>,
+    ) -> Option<PermissionRequestPayload> {
+        let (sandbox_permissions, _) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
+        Some(
+            PermissionRequestPayload::bash(req.hook_command.clone(), req.justification.clone())
+                .with_sandbox_permissions(sandbox_permissions),
+        )
     }
 
     fn sandbox_permissions(&self, req: &ShellRequest) -> SandboxPermissions {

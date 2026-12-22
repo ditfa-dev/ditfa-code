@@ -435,9 +435,6 @@ async fn process_request(
 
                     let redirect = compose_success_url(
                         actual_port,
-                        &opts.issuer,
-                        &tokens.id_token,
-                        &tokens.access_token,
                         opts.ditfa_streamlined_login,
                         &opts.login_success_page,
                     );

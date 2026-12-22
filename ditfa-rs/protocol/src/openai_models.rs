@@ -449,6 +449,10 @@ pub struct ModelInfo {
         deserialize_with = "deserialize_optional_model_selector"
     )]
     pub multi_agent_version: Option<MultiAgentVersion>,
+    /// Whether a Chat Completions server accepts the model's earlier reasoning back as
+    /// `reasoning_content`. Off by default because some servers reject the field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_reasoning_replay: bool,
 }
 
 impl ModelInfo {
@@ -739,6 +743,7 @@ mod tests {
             auto_review_model_override: None,
             tool_mode: None,
             multi_agent_version: None,
+            supports_reasoning_replay: false,
         }
     }
 

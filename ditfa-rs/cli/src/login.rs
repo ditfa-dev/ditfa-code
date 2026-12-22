@@ -11,14 +11,14 @@ use ditfa_config::types::AuthCredentialsStoreMode;
 use ditfa_core::config::Config;
 use ditfa_login::AuthKeyringBackendKind;
 use ditfa_login::AuthRouteConfig;
-use ditfa_login::CLIENT_ID;
 use ditfa_login::DitfaAuth;
-use ditfa_login::ServerOptions;
+use ditfa_login::complete_ditfa_device_login;
+use ditfa_login::ditfa_plan_label;
 use ditfa_login::login_with_access_token;
 use ditfa_login::login_with_api_key;
 use ditfa_login::logout_with_revoke;
-use ditfa_login::run_device_code_login;
-use ditfa_login::run_login_server;
+use ditfa_login::request_ditfa_device_code;
+use ditfa_login::verify_ditfa_api_key;
 use ditfa_protocol::auth::AuthMode;
 use ditfa_protocol::config_types::ForcedLoginMethod;
 use ditfa_utils_cli::CliConfigOverrides;
@@ -26,7 +26,6 @@ use std::fs::OpenOptions;
 use std::io::IsTerminal;
 use std::io::Read;
 use std::path::Path;
-use std::path::PathBuf;
 use tracing_appender::non_blocking;
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -34,10 +33,13 @@ use tracing_subscriber::Layer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-const CHATGPT_LOGIN_DISABLED_MESSAGE: &str =
-    "ChatGPT login is disabled. Use API key login instead.";
+const ACCOUNT_LOGIN_DISABLED_MESSAGE: &str =
+    "Ditfa account sign-in is disabled. Use `ditfa login --with-api-key` instead.";
 const API_KEY_LOGIN_DISABLED_MESSAGE: &str =
-    "API key login is disabled. Use ChatGPT login instead.";
+    "API key login is disabled. Use `ditfa login` instead.";
+const ANSI_BOLD: &str = "\x1b[1m";
+const ANSI_DIM: &str = "\x1b[2m";
+const ANSI_RESET: &str = "\x1b[0m";
 const ACCESS_TOKEN_LOGIN_DISABLED_MESSAGE: &str =
     "Access token login is disabled. Use API key login instead.";
 const LOGIN_SUCCESS_MESSAGE: &str = "Successfully logged in";
@@ -110,12 +112,6 @@ fn init_login_file_logging(config: &Config) -> Option<WorkerGuard> {
     Some(guard)
 }
 
-fn print_login_server_start(actual_port: u16, auth_url: &str) {
-    eprintln!(
-        "Starting local login server on http://localhost:{actual_port}.\nIf your browser did not open, navigate to this URL to authenticate:\n\n{auth_url}\n\nOn a remote or headless machine? Use `ditfa login --device-auth` instead."
-    );
-}
-
 async fn clear_existing_auth_before_login(
     ditfa_home: &Path,
     auth_credentials_store_mode: AuthCredentialsStoreMode,
@@ -134,65 +130,68 @@ async fn clear_existing_auth_before_login(
     }
 }
 
-pub async fn login_with_chatgpt(
-    ditfa_home: PathBuf,
-    forced_chatgpt_workspace_id: Option<Vec<String>>,
-    cli_auth_credentials_store_mode: AuthCredentialsStoreMode,
-    auth_keyring_backend_kind: AuthKeyringBackendKind,
-    auth_route_config: AuthRouteConfig,
-) -> std::io::Result<()> {
-    clear_existing_auth_before_login(
-        &ditfa_home,
-        cli_auth_credentials_store_mode,
-        auth_keyring_backend_kind,
-        &auth_route_config,
-    )
-    .await;
-
-    let opts = ServerOptions::new(
-        ditfa_home,
-        CLIENT_ID.to_string(),
-        forced_chatgpt_workspace_id,
-        cli_auth_credentials_store_mode,
-        auth_keyring_backend_kind,
-        auth_route_config,
-    );
-    let server = run_login_server(opts)?;
-
-    print_login_server_start(server.actual_port, &server.auth_url);
-
-    server.block_until_done().await
-}
-
-pub async fn run_login_with_chatgpt(cli_config_overrides: CliConfigOverrides) -> ! {
+/// `ditfa login`: connect a Ditfa account with a one-time code approved in the browser.
+pub async fn run_login_with_ditfa(cli_config_overrides: CliConfigOverrides) -> ! {
     let config = load_config_or_exit(cli_config_overrides).await;
     let _login_log_guard = init_login_file_logging(&config);
-    tracing::info!("starting browser login flow");
+    tracing::info!("starting Ditfa sign-in");
 
     if matches!(config.forced_login_method, Some(ForcedLoginMethod::Api)) {
-        eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
+        eprintln!("{ACCOUNT_LOGIN_DISABLED_MESSAGE}");
         std::process::exit(1);
     }
 
-    let forced_chatgpt_workspace_id = config.forced_chatgpt_workspace_id.clone();
-    match login_with_chatgpt(
-        config.ditfa_home.to_path_buf(),
-        forced_chatgpt_workspace_id,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        config.auth_route_config(),
-    )
-    .await
-    {
-        Ok(_) => {
-            eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("Error logging in: {e}");
+    let code = match request_ditfa_device_code(env!("CARGO_PKG_VERSION")).await {
+        Ok(code) => code,
+        Err(err) => {
+            eprintln!("Error signing in: {err}");
             std::process::exit(1);
         }
+    };
+    eprintln!(
+        "\nConfirm this code in your browser:\n\n    {ANSI_BOLD}{}{ANSI_RESET}\n\n{ANSI_DIM}If the page didn't open, visit:{ANSI_RESET}\n{}\n",
+        code.user_code, code.verification_url
+    );
+    if std::io::stderr().is_terminal()
+        && let Err(err) = webbrowser::open(&code.verification_url)
+    {
+        tracing::warn!("failed to open the sign-in page: {err}");
     }
+    eprintln!("{ANSI_DIM}Waiting for approval…{ANSI_RESET}");
+
+    let account = match complete_ditfa_device_login(&code).await {
+        Ok(account) => account,
+        Err(err) => {
+            eprintln!("Error signing in: {err}");
+            std::process::exit(1);
+        }
+    };
+    clear_existing_auth_before_login(
+        &config.ditfa_home,
+        config.cli_auth_credentials_store_mode,
+        config.auth_keyring_backend_kind(),
+        &config.auth_route_config(),
+    )
+    .await;
+    if let Err(err) = login_with_api_key(
+        &config.ditfa_home,
+        &account.api_key,
+        config.cli_auth_credentials_store_mode,
+        config.auth_keyring_backend_kind(),
+    ) {
+        eprintln!("Error saving the key: {err}");
+        std::process::exit(1);
+    }
+
+    let mut summary = String::from("✓ Connected to Ditfa");
+    if let Some(email) = &account.email {
+        summary.push_str(&format!(" as {email}"));
+    }
+    if let Some(plan) = account.plan.as_deref().filter(|plan| !plan.is_empty()) {
+        summary.push_str(&format!(" · {} plan", ditfa_plan_label(plan)));
+    }
+    eprintln!("{summary}");
+    std::process::exit(0);
 }
 
 pub async fn run_login_with_api_key(
@@ -205,6 +204,13 @@ pub async fn run_login_with_api_key(
 
     if matches!(config.forced_login_method, Some(ForcedLoginMethod::Chatgpt)) {
         eprintln!("{API_KEY_LOGIN_DISABLED_MESSAGE}");
+        std::process::exit(1);
+    }
+
+    if config.model_provider.is_ditfa()
+        && let Err(err) = verify_ditfa_api_key(&api_key).await
+    {
+        eprintln!("Error logging in: {err}");
         std::process::exit(1);
     }
 
@@ -302,125 +308,6 @@ fn read_stdin_secret(terminal_message: &str, reading_message: &str, empty_messag
     secret
 }
 
-/// Login using the OAuth device code flow.
-pub async fn run_login_with_device_code(
-    cli_config_overrides: CliConfigOverrides,
-    issuer_base_url: Option<String>,
-    client_id: Option<String>,
-) -> ! {
-    let config = load_config_or_exit(cli_config_overrides).await;
-    let _login_log_guard = init_login_file_logging(&config);
-    tracing::info!("starting device code login flow");
-    if matches!(config.forced_login_method, Some(ForcedLoginMethod::Api)) {
-        eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
-        std::process::exit(1);
-    }
-    let auth_route_config = config.auth_route_config();
-    clear_existing_auth_before_login(
-        &config.ditfa_home,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        &auth_route_config,
-    )
-    .await;
-    let forced_chatgpt_workspace_id = config.forced_chatgpt_workspace_id.clone();
-    let mut opts = ServerOptions::new(
-        config.ditfa_home.to_path_buf(),
-        client_id.unwrap_or(CLIENT_ID.to_string()),
-        forced_chatgpt_workspace_id,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        auth_route_config,
-    );
-    if let Some(iss) = issuer_base_url {
-        opts.issuer = iss;
-    }
-    match run_device_code_login(opts).await {
-        Ok(()) => {
-            eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            eprintln!("Error logging in with device code: {e}");
-            std::process::exit(1);
-        }
-    }
-}
-
-/// Prefers device-code login (with `open_browser = false`) when headless environment is detected, but keeps
-/// `ditfa login` working in environments where device-code may be disabled/feature-gated.
-/// If `run_device_code_login` returns `ErrorKind::NotFound` ("device-code unsupported"), this
-/// falls back to starting the local browser login server.
-pub async fn run_login_with_device_code_fallback_to_browser(
-    cli_config_overrides: CliConfigOverrides,
-    issuer_base_url: Option<String>,
-    client_id: Option<String>,
-) -> ! {
-    let config = load_config_or_exit(cli_config_overrides).await;
-    let _login_log_guard = init_login_file_logging(&config);
-    tracing::info!("starting login flow with device code fallback");
-    if matches!(config.forced_login_method, Some(ForcedLoginMethod::Api)) {
-        eprintln!("{CHATGPT_LOGIN_DISABLED_MESSAGE}");
-        std::process::exit(1);
-    }
-    let auth_route_config = config.auth_route_config();
-    clear_existing_auth_before_login(
-        &config.ditfa_home,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        &auth_route_config,
-    )
-    .await;
-
-    let forced_chatgpt_workspace_id = config.forced_chatgpt_workspace_id.clone();
-    let mut opts = ServerOptions::new(
-        config.ditfa_home.to_path_buf(),
-        client_id.unwrap_or(CLIENT_ID.to_string()),
-        forced_chatgpt_workspace_id,
-        config.cli_auth_credentials_store_mode,
-        config.auth_keyring_backend_kind(),
-        auth_route_config,
-    );
-    if let Some(iss) = issuer_base_url {
-        opts.issuer = iss;
-    }
-    opts.open_browser = false;
-
-    match run_device_code_login(opts.clone()).await {
-        Ok(()) => {
-            eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-            std::process::exit(0);
-        }
-        Err(e) => {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                eprintln!("Device code login is not enabled; falling back to browser login.");
-                match run_login_server(opts) {
-                    Ok(server) => {
-                        print_login_server_start(server.actual_port, &server.auth_url);
-                        match server.block_until_done().await {
-                            Ok(()) => {
-                                eprintln!("{LOGIN_SUCCESS_MESSAGE}");
-                                std::process::exit(0);
-                            }
-                            Err(e) => {
-                                eprintln!("Error logging in: {e}");
-                                std::process::exit(1);
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("Error logging in: {e}");
-                        std::process::exit(1);
-                    }
-                }
-            } else {
-                eprintln!("Error logging in with device code: {e}");
-                std::process::exit(1);
-            }
-        }
-    }
-}
-
 pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
     let config = load_config_or_exit(cli_config_overrides).await;
     let auth_route_config = config.auth_route_config();
@@ -437,7 +324,7 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
         Ok(Some(auth)) => match auth.auth_mode() {
             AuthMode::ApiKey => match auth.get_token() {
                 Ok(api_key) => {
-                    eprintln!("Logged in using an API key - {}", safe_format_key(&api_key));
+                    eprintln!("Logged in with API key {}", safe_format_key(&api_key));
                     std::process::exit(0);
                 }
                 Err(e) => {
@@ -446,7 +333,7 @@ pub async fn run_login_status(cli_config_overrides: CliConfigOverrides) -> ! {
                 }
             },
             AuthMode::Chatgpt | AuthMode::ChatgptAuthTokens => {
-                eprintln!("Logged in using ChatGPT");
+                eprintln!("Logged in with an OAuth session");
                 std::process::exit(0);
             }
             AuthMode::Headers => {

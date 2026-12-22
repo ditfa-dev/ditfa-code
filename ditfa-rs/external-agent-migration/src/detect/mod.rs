@@ -388,7 +388,9 @@ impl ExternalAgentConfigService {
                     item_type: ExternalAgentConfigMigrationItemType::Sessions,
                     description: format!(
                         "Migrate recent sessions from {}",
-                        self.external_agent_home.join("projects").display()
+                        self.source
+                            .sessions_root(&self.external_agent_home)
+                            .display()
                     ),
                     cwd: None,
                     details: Some(MigrationDetails {

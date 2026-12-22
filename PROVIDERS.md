@@ -17,8 +17,8 @@ on every provider.
 
 | id           | Key variable         | Base URL                                                  |
 | ------------ | -------------------- | --------------------------------------------------------- |
-| `ditfa`      | `DITFA_API_KEY`      | `https://api.ditfa.com/api/v1`                            |
-| `openai`     | `OPENAI_API_KEY` or `ditfa login --with-api-key` | `https://api.openai.com/v1`   |
+| `ditfa`      | `ditfa login` or `DITFA_API_KEY` | `https://api.ditfa.com/api/v1`                |
+| `openai`     | `OPENAI_API_KEY`     | `https://api.openai.com/v1`                               |
 | `anthropic`  | `ANTHROPIC_API_KEY`  | `https://api.anthropic.com/v1`                            |
 | `gemini`     | `GEMINI_API_KEY`     | `https://generativelanguage.googleapis.com/v1beta/openai` |
 | `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1`                            |
@@ -27,8 +27,10 @@ on every provider.
 | `lmstudio`   | none                 | `http://localhost:1234/v1`                                |
 | `amazon-bedrock` | AWS credentials  | regional Bedrock endpoint                                 |
 
-When `model_provider` is not set and `DITFA_API_KEY` holds a Ditfa key (`dt-…`),
-Ditfa is the default provider; otherwise OpenAI is.
+Ditfa is the default provider. It uses `DITFA_API_KEY` when set, otherwise the key
+saved by the first-run sign-in or `ditfa login`. Its model list comes from your
+plan (`GET /api/v1/models`), and `model = "auto"` (the default) picks the plan's
+default model.
 
 Pick a provider per run or in `~/.ditfa/config.toml`:
 

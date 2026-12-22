@@ -3,8 +3,8 @@ Module: orchestrator
 
 Central place for approvals + sandbox selection + retry semantics. Drives a
 simple sequence for any ToolRuntime: approval → select sandbox → attempt →
-retry with an escalated sandbox strategy on denial (no re‑approval thanks to
-caching).
+retry with an escalated sandbox strategy on denial. An approval covers only the
+reviewed permissions, so dropping the sandbox asks again.
 */
 use super::approvals::ApprovalReviewer;
 use super::approvals::resolve_tool_apporval;
@@ -16,6 +16,7 @@ use crate::tools::network_approval::NetworkApprovalMode;
 use crate::tools::network_approval::begin_network_approval;
 use crate::tools::network_approval::finish_deferred_network_approval;
 use crate::tools::network_approval::finish_immediate_network_approval;
+use crate::tools::sandboxing::ApprovalAttempt;
 use crate::tools::sandboxing::ApprovalCtx;
 use crate::tools::sandboxing::ExecApprovalRequirement;
 use crate::tools::sandboxing::SandboxAttempt;
@@ -172,6 +173,7 @@ impl ToolOrchestrator {
                         session: &tool_ctx.session,
                         turn: &tool_ctx.turn,
                         call_id: &tool_ctx.call_id,
+                        attempt: ApprovalAttempt::Initial,
                         retry_reason: None,
                         network_approval_context: None,
                     };
@@ -203,6 +205,7 @@ impl ToolOrchestrator {
                     session: &tool_ctx.session,
                     turn: &tool_ctx.turn,
                     call_id: &tool_ctx.call_id,
+                    attempt: ApprovalAttempt::Initial,
                     retry_reason: reason.clone(),
                     network_approval_context: None,
                 };
@@ -388,16 +391,22 @@ impl ToolOrchestrator {
                         build_denial_reason_from_output(output.as_ref())
                     };
 
-                // Strict auto-review approval covers the sandboxed attempt only;
-                // retrying without the sandbox requires a fresh guardian review.
+                // An approval covers the reviewed permissions only; retrying a
+                // sandboxed command without the sandbox requires a new decision.
                 let bypass_retry_approval = !strict_auto_review
-                    && tool.should_bypass_approval(approval_policy, already_approved)
+                    && already_approved
+                    && tool.retry_keeps_approved_scope(req)
                     && network_approval_context.is_none();
                 if !bypass_retry_approval {
                     let approval_ctx = ApprovalCtx {
                         session: &tool_ctx.session,
                         turn: &tool_ctx.turn,
                         call_id: &tool_ctx.call_id,
+                        attempt: if unsandboxed_allowed {
+                            ApprovalAttempt::UnsandboxedRetry
+                        } else {
+                            ApprovalAttempt::SandboxedRetry
+                        },
                         retry_reason: Some(retry_reason),
                         network_approval_context: network_approval_context.clone(),
                     };
@@ -526,3 +535,7 @@ fn build_denial_reason_from_output(_output: &ExecToolCallOutput) -> String {
     // output so we can evolve heuristics later without touching call sites.
     "command failed; retry without sandbox?".to_string()
 }
+
+#[cfg(test)]
+#[path = "orchestrator_tests.rs"]
+mod tests;

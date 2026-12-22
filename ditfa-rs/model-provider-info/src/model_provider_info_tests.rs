@@ -146,7 +146,8 @@ fn test_built_in_hosted_chat_providers() {
     assert_eq!(ditfa.wire_api, WireApi::Chat);
     assert_eq!(ditfa.base_url.as_deref(), Some(DITFA_API_BASE_URL));
     assert_eq!(ditfa.env_key.as_deref(), Some(DITFA_PROVIDER_ENV_KEY));
-    assert!(!ditfa.requires_openai_auth);
+    // The stored `ditfa login` is used when the variable is unset.
+    assert!(ditfa.requires_openai_auth);
     for id in [
         ANTHROPIC_PROVIDER_ID,
         GEMINI_PROVIDER_ID,

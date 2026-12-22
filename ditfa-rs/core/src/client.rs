@@ -1483,6 +1483,7 @@ impl ModelClientSession {
                         session_id: Some(responses_metadata.session_id.to_string()),
                         thread_id: Some(responses_metadata.thread_id.to_string()),
                         extra_headers,
+                        replay_reasoning: model_info.supports_reasoning_replay,
                     };
                     ApiChatCompletionsClient::new(
                         transport,

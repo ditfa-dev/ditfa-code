@@ -1,18 +1,20 @@
 use super::ConversationMessage;
 use super::ExternalAgentSessionMigration;
 use super::MessageRole;
+use super::ledger::session_content_sha256;
 use super::title::IMPORTED_SESSION_FALLBACK_TITLE;
 use super::title::SessionTitleCandidates;
 use super::title::fallback_title_from_user_message;
 use super::truncate;
 use serde_json::Value as JsonValue;
-use sha2::Digest;
-use sha2::Sha256;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io;
 use std::io::BufRead;
 use std::io::BufReader;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -43,9 +45,8 @@ pub(crate) fn summarize_session_with_cwd(
     path: &Path,
     fallback_cwd: Option<&Path>,
 ) -> io::Result<Option<SessionSummary>> {
-    let file = File::open(path)?;
-    let fallback_timestamp = fallback_cwd.and_then(|_| file_modified_at_seconds(&file));
-    let reader = BufReader::new(file);
+    let fallback_timestamp = fallback_cwd.and_then(|_| file_modified_at_seconds(path));
+    let reader = open_session_reader(path)?;
     let mut cwd = None;
     let mut custom_title = None;
     let mut ai_title = None;
@@ -64,10 +65,7 @@ pub(crate) fn summarize_session_with_cwd(
             continue;
         };
         if cwd.is_none() {
-            cwd = record
-                .get("cwd")
-                .and_then(JsonValue::as_str)
-                .map(PathBuf::from);
+            cwd = session_cwd_from_record(&record);
         }
         if let Some(title) = custom_title_from_record(&record) {
             custom_title = Some(title.to_string());
@@ -122,22 +120,20 @@ pub(super) fn read_session_import_with_cwd(
     path: &Path,
     fallback_cwd: Option<&Path>,
 ) -> io::Result<ParsedSessionImport> {
-    let file = File::open(path)?;
-    let fallback_timestamp = fallback_cwd.and_then(|_| file_modified_at_seconds(&file));
-    let mut reader = BufReader::new(file);
+    let fallback_timestamp = fallback_cwd.and_then(|_| file_modified_at_seconds(path));
+    let content_sha256 = session_content_sha256(path)?;
+    let mut reader = open_session_reader(path)?;
     let mut cwd = None;
     let mut custom_title = None;
     let mut ai_title = None;
     let mut messages = Vec::new();
     let mut attributed_mcp_server_ids = BTreeSet::new();
     let mut line = String::new();
-    let mut hasher = Sha256::new();
     loop {
         line.clear();
         if reader.read_line(&mut line)? == 0 {
             break;
         }
-        hasher.update(line.as_bytes());
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -154,10 +150,7 @@ pub(super) fn read_session_import_with_cwd(
             attributed_mcp_server_ids.insert(server_id.to_string());
         }
         if cwd.is_none() {
-            cwd = record
-                .get("cwd")
-                .and_then(JsonValue::as_str)
-                .map(PathBuf::from);
+            cwd = session_cwd_from_record(&record);
         }
         if let Some(title) = custom_title_from_record(&record) {
             custom_title = Some(title.to_string());
@@ -176,7 +169,7 @@ pub(super) fn read_session_import_with_cwd(
         custom_title,
         ai_title,
         messages,
-        content_sha256: format!("{:x}", hasher.finalize()),
+        content_sha256,
         attributed_mcp_server_ids,
     })
 }
@@ -197,10 +190,25 @@ fn title_from_record<'a>(record: &'a JsonValue, record_type: &str, field: &str) 
         .filter(|title| !title.is_empty())
 }
 
+fn session_cwd_from_record(record: &JsonValue) -> Option<PathBuf> {
+    record
+        .get("cwd")
+        .or_else(|| {
+            (record.get("type").and_then(JsonValue::as_str) == Some("session_meta"))
+                .then(|| record.get("payload")?.get("cwd"))
+                .flatten()
+        })
+        .and_then(JsonValue::as_str)
+        .map(PathBuf::from)
+}
+
 fn conversation_message_from_owned_record(
     record: &mut JsonValue,
     fallback_timestamp: Option<i64>,
 ) -> Option<ConversationMessage> {
+    if record.get("type").and_then(JsonValue::as_str) == Some("response_item") {
+        return codex_message_from_record(record, fallback_timestamp);
+    }
     let record_type = record
         .get("type")
         .and_then(JsonValue::as_str)
@@ -257,6 +265,72 @@ fn conversation_message_from_owned_record(
     })
 }
 
+fn codex_message_from_record(
+    record: &mut JsonValue,
+    fallback_timestamp: Option<i64>,
+) -> Option<ConversationMessage> {
+    let timestamp = record
+        .get("timestamp")
+        .and_then(JsonValue::as_str)
+        .and_then(parse_timestamp)
+        .or(fallback_timestamp);
+    let payload = record.get_mut("payload")?;
+    if payload.get("type").and_then(JsonValue::as_str) != Some("message") {
+        return None;
+    }
+    let role = match payload.get("role").and_then(JsonValue::as_str)? {
+        "user" => MessageRole::User,
+        "assistant" => MessageRole::Assistant,
+        // Developer/system instructions are not part of the visible conversation.
+        _ => return None,
+    };
+    let content = payload.get_mut("content")?.take();
+    let extracted = match content {
+        JsonValue::String(text) => {
+            if text.trim().is_empty() {
+                return None;
+            }
+            ExtractedMessage {
+                text,
+                only_tool_result: false,
+            }
+        }
+        content => extract_message_text(&content)?,
+    };
+    let text = if role == MessageRole::User {
+        if is_codex_synthetic_user_message(&extracted.text) {
+            return None;
+        }
+        unwrap_user_query(extracted.text)
+    } else {
+        extracted.text
+    };
+    Some(ConversationMessage {
+        role,
+        text,
+        timestamp,
+    })
+}
+
+fn is_codex_synthetic_user_message(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("# AGENTS.md instructions")
+        || trimmed.starts_with("<environment_context>")
+        || trimmed.starts_with("<turn_aborted>")
+}
+
+fn open_session_reader(path: &Path) -> io::Result<Box<dyn BufRead>> {
+    let mut file = File::open(path)?;
+    let mut magic = [0u8; 4];
+    let read = file.read(&mut magic)?;
+    file.seek(SeekFrom::Start(0))?;
+    if read == magic.len() && magic == [0x28, 0xb5, 0x2f, 0xfd] {
+        let decoder = zstd::stream::read::Decoder::new(file).map_err(io::Error::other)?;
+        return Ok(Box::new(BufReader::new(decoder)));
+    }
+    Ok(Box::new(BufReader::new(file)))
+}
+
 fn unwrap_user_query(text: String) -> String {
     let trimmed = text.trim();
     let Some(inner) = trimmed
@@ -270,8 +344,8 @@ fn unwrap_user_query(text: String) -> String {
     inner.to_string()
 }
 
-fn file_modified_at_seconds(file: &File) -> Option<i64> {
-    file.metadata()
+fn file_modified_at_seconds(path: &Path) -> Option<i64> {
+    std::fs::metadata(path)
         .ok()?
         .modified()
         .ok()?
@@ -293,7 +367,7 @@ fn extract_message_text(content: &JsonValue) -> Option<ExtractedMessage> {
     for block in &blocks {
         let block_type = block.get("type").and_then(JsonValue::as_str);
         match block_type {
-            Some("text") => {
+            Some("text" | "input_text" | "output_text") => {
                 if let Some(text) = block.get("text").and_then(JsonValue::as_str)
                     && !text.is_empty()
                 {
@@ -426,6 +500,8 @@ fn parse_timestamp(timestamp: &str) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sha2::Digest;
+    use sha2::Sha256;
     use tempfile::TempDir;
 
     #[test]

@@ -16,7 +16,6 @@ use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use ditfa_app_server_client::AppServerEvent;
 use ditfa_app_server_client::AppServerRequestHandle;
-use ditfa_app_server_protocol::ServerNotification;
 use ditfa_exec_server::LOCAL_FS;
 use ditfa_git_utils::resolve_root_git_project_for_trust;
 #[cfg(target_os = "windows")]
@@ -28,8 +27,6 @@ use ratatui::style::Color;
 use ratatui::widgets::Clear;
 use ratatui::widgets::WidgetRef;
 
-use ditfa_protocol::config_types::ForcedLoginMethod;
-
 use crate::LoginStatus;
 use crate::app_server_session::AppServerSession;
 use crate::config_update::format_config_error;
@@ -37,8 +34,6 @@ use crate::config_update::write_trusted_project;
 use crate::key_hint::KeyBindingListExt;
 use crate::legacy_core::config::Config;
 use crate::onboarding::auth::AuthModeWidget;
-use crate::onboarding::auth::SignInOption;
-use crate::onboarding::auth::SignInState;
 use crate::onboarding::keys;
 use crate::onboarding::trust_directory::TrustDirectorySelection;
 use crate::onboarding::trust_directory::TrustDirectoryWidget;
@@ -47,8 +42,6 @@ use crate::tui::FrameRequester;
 use crate::tui::Tui;
 use crate::tui::TuiEvent;
 use color_eyre::eyre::Result;
-use std::sync::Arc;
-use std::sync::RwLock;
 
 #[allow(clippy::large_enum_variant)]
 enum Step {
@@ -111,32 +104,18 @@ impl OnboardingScreen {
             config,
         } = args;
         let cwd = config.cwd.to_path_buf();
-        // Account sign-in needs a hosted login service; until one is configured,
-        // onboarding offers API keys only.
-        let forced_login_method = config.forced_login_method.or(Some(ForcedLoginMethod::Api));
         let mut steps: Vec<Step> = Vec::new();
-        steps.push(Step::Welcome(WelcomeWidget::new(
-            !matches!(login_status, LoginStatus::NotAuthenticated),
-            tui.frame_requester(),
-            config.animations,
-        )));
+        steps.push(Step::Welcome(WelcomeWidget::new(!matches!(
+            login_status,
+            LoginStatus::NotAuthenticated
+        ))));
         if show_login_screen {
-            let highlighted_mode = match forced_login_method {
-                Some(ForcedLoginMethod::Chatgpt) => SignInOption::ChatGpt,
-                _ => SignInOption::ApiKey,
-            };
             if let Some(app_server_request_handle) = app_server_request_handle {
-                steps.push(Step::Auth(AuthModeWidget {
-                    request_frame: tui.frame_requester(),
-                    highlighted_mode,
-                    error: Arc::new(RwLock::new(None)),
-                    sign_in_state: Arc::new(RwLock::new(SignInState::PickMode)),
-                    login_status,
+                steps.push(Step::Auth(AuthModeWidget::new(
+                    tui.frame_requester(),
                     app_server_request_handle,
-                    forced_login_method,
-                    animations_enabled: config.animations,
-                    animations_suppressed: std::cell::Cell::new(false),
-                }));
+                    config.forced_login_method,
+                )));
             } else {
                 tracing::warn!("skipping onboarding login step without app-server request handle");
             }
@@ -200,15 +179,6 @@ impl OnboardingScreen {
         out
     }
 
-    fn should_suppress_animations(&self) -> bool {
-        // Freeze the whole onboarding screen when auth is showing copyable login
-        // material so terminal selection is not interrupted by redraws.
-        self.current_steps().into_iter().any(|step| match step {
-            Step::Auth(widget) => widget.should_suppress_animations(),
-            Step::Welcome(_) | Step::TrustDirectory(_) => false,
-        })
-    }
-
     fn is_auth_in_progress(&self) -> bool {
         self.steps.iter().any(|step| {
             matches!(step, Step::Auth(_)) && matches!(step.get_step_state(), StepState::InProgress)
@@ -232,29 +202,6 @@ impl OnboardingScreen {
             if let Step::Auth(widget) = step {
                 widget.cancel_active_attempt();
             }
-        }
-    }
-
-    fn auth_widget_mut(&mut self) -> Option<&mut AuthModeWidget> {
-        self.steps.iter_mut().find_map(|step| match step {
-            Step::Auth(widget) => Some(widget),
-            Step::Welcome(_) | Step::TrustDirectory(_) => None,
-        })
-    }
-
-    fn handle_app_server_notification(&mut self, notification: ServerNotification) {
-        match notification {
-            ServerNotification::AccountLoginCompleted(notification) => {
-                if let Some(widget) = self.auth_widget_mut() {
-                    widget.on_account_login_completed(notification);
-                }
-            }
-            ServerNotification::AccountUpdated(notification) => {
-                if let Some(widget) = self.auth_widget_mut() {
-                    widget.on_account_updated(notification);
-                }
-            }
-            _ => {}
         }
     }
 
@@ -300,13 +247,6 @@ impl KeyboardHandler for OnboardingScreen {
             }
             self.is_done = true;
         } else {
-            if let Some(Step::Welcome(widget)) = self
-                .steps
-                .iter_mut()
-                .find(|step| matches!(step, Step::Welcome(_)))
-            {
-                widget.handle_key_event(key_event);
-            }
             if let Some(active_step) = self.current_steps_mut().into_iter().last() {
                 active_step.handle_key_event(key_event);
             }
@@ -356,15 +296,6 @@ fn suppress_quit_while_typing_api_key(
 
 impl WidgetRef for &OnboardingScreen {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        let suppress_animations = self.should_suppress_animations();
-        for step in self.current_steps() {
-            match step {
-                Step::Welcome(widget) => widget.set_animations_suppressed(suppress_animations),
-                Step::Auth(widget) => widget.set_animations_suppressed(suppress_animations),
-                Step::TrustDirectory(_) => {}
-            }
-        }
-
         Clear.render(area, buf);
         // Render steps top-to-bottom, measuring each step's height dynamically.
         let mut y = area.y;
@@ -483,7 +414,7 @@ pub(crate) async fn run_onboarding_app(
     let app_server_request_handle = args.app_server_request_handle.clone();
     let mut onboarding_screen = OnboardingScreen::new(tui, args).await;
     let mut directory_trust_persisted = false;
-    // One-time guard to fully clear the screen after ChatGPT login success message is shown
+    // One-time guard to fully clear the screen once the connected account is shown
     let mut did_full_clear_after_success = false;
 
     tui.draw(u16::MAX, |frame| {
@@ -515,9 +446,7 @@ pub(crate) async fn run_onboarding_app(
                             if !did_full_clear_after_success
                                 && onboarding_screen.steps.iter().any(|step| {
                                     if let Step::Auth(w) = step {
-                                        w.sign_in_state.read().is_ok_and(|g| {
-                                            matches!(&*g, super::auth::SignInState::ChatGptSuccessMessage)
-                                        })
+                                        w.is_showing_connected()
                                     } else {
                                         false
                                     }
@@ -557,13 +486,11 @@ pub(crate) async fn run_onboarding_app(
             }, if app_server.is_some() => {
                 if let Some(event) = event {
                     match event {
-                        AppServerEvent::ServerNotification(notification) => {
-                            onboarding_screen.handle_app_server_notification(notification);
-                        }
                         AppServerEvent::Disconnected { message } => {
                             return Err(color_eyre::eyre::eyre!(message));
                         }
-                        AppServerEvent::Lagged { .. }
+                        AppServerEvent::ServerNotification(_)
+                        | AppServerEvent::Lagged { .. }
                         | AppServerEvent::ServerRequest(_) => {}
                     }
                 }

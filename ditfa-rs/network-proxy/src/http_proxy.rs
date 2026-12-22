@@ -179,6 +179,12 @@ async fn http_connect_accept(
     environment_id: Option<String>,
     mut req: Request,
 ) -> Result<(Response, Request), Response> {
+    if req.headers().get_all(header::HOST).iter().nth(1).is_some() {
+        return Err(text_response(
+            StatusCode::BAD_REQUEST,
+            "multiple Host headers",
+        ));
+    }
     let app_state = req
         .extensions()
         .get::<Arc<NetworkProxyState>>()
@@ -510,6 +516,13 @@ async fn http_plain_proxy(
     environment_id: Option<String>,
     mut req: Request,
 ) -> Result<Response, Infallible> {
+    // The policy reads the first Host header; an upstream may honor another one.
+    if req.headers().get_all(header::HOST).iter().nth(1).is_some() {
+        return Ok(text_response(
+            StatusCode::BAD_REQUEST,
+            "multiple Host headers",
+        ));
+    }
     let app_state = match req.extensions().get::<Arc<NetworkProxyState>>().cloned() {
         Some(state) => state,
         None => {
@@ -1547,6 +1560,48 @@ mod tests {
         )
         .await;
         assert_eq!(response.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_host_headers_before_policy_evaluation() {
+        for second_host in ["example.com", "evil.example"] {
+            let request = |method: Method, uri: &str| {
+                let mut req = Request::builder()
+                    .method(method)
+                    .uri(uri)
+                    .header(header::HOST, "example.com")
+                    .header(header::HOST, second_host)
+                    .body(Body::empty())
+                    .unwrap();
+                req.extensions_mut()
+                    .insert(Arc::new(network_proxy_state_for_policy({
+                        let mut policy = NetworkProxyConfig::default();
+                        policy.set_allowed_domains(vec!["example.com".to_string()]);
+                        policy
+                    })));
+                req
+            };
+
+            let plain = http_plain_proxy(
+                /*policy_decider*/ None,
+                /*environment_id*/ None,
+                request(Method::GET, "/"),
+            )
+            .await
+            .unwrap();
+            let connect = http_connect_accept(
+                /*policy_decider*/ None,
+                /*environment_id*/ None,
+                request(Method::CONNECT, "example.com:443"),
+            )
+            .await
+            .expect_err("duplicate Host headers must be rejected");
+
+            assert_eq!(
+                [plain.status(), connect.status()],
+                [StatusCode::BAD_REQUEST; 2]
+            );
+        }
     }
 
     #[test]

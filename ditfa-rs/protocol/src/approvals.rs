@@ -214,6 +214,9 @@ pub struct GuardianAssessmentEvent {
     pub action: GuardianAssessmentAction,
 }
 
+/// Prefix of approval ids that ask to rerun an existing command after a sandbox denial.
+pub const SANDBOX_RETRY_APPROVAL_PREFIX: &str = "sandbox-retry:";
+
 #[derive(Debug, Clone, Deserialize, Serialize, JsonSchema, TS)]
 pub struct ExecApprovalRequestEvent {
     /// Identifier for the associated command execution item.
@@ -221,7 +224,7 @@ pub struct ExecApprovalRequestEvent {
     /// Identifier for this specific approval callback.
     ///
     /// When absent, the approval is for the command item itself (`call_id`).
-    /// This is present for subcommand approvals (via execve intercept).
+    /// This is present for subcommand approvals (via execve intercept) and sandbox retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub approval_id: Option<String>,

@@ -15,7 +15,9 @@ use ditfa_file_system::FileSystemSandboxContext;
 use ditfa_network_proxy::NetworkProxy;
 use ditfa_protocol::approvals::ExecPolicyAmendment;
 use ditfa_protocol::approvals::NetworkApprovalContext;
+use ditfa_protocol::approvals::SANDBOX_RETRY_APPROVAL_PREFIX;
 use ditfa_protocol::error::DitfaErr;
+use ditfa_protocol::models::AdditionalPermissionProfile;
 use ditfa_protocol::permissions::FileSystemSandboxKind;
 use ditfa_protocol::permissions::FileSystemSandboxPolicy;
 use ditfa_protocol::protocol::AskForApproval;
@@ -36,6 +38,7 @@ use std::fmt::Debug;
 use std::hash::Hash;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
 
 #[derive(Clone, Default, Debug)]
 pub(crate) struct ApprovalStore {
@@ -121,8 +124,44 @@ pub(crate) struct ApprovalCtx<'a> {
     pub session: &'a Arc<Session>,
     pub turn: &'a Arc<TurnContext>,
     pub call_id: &'a str,
+    pub attempt: ApprovalAttempt,
     pub retry_reason: Option<String>,
     pub network_approval_context: Option<NetworkApprovalContext>,
+}
+
+/// Which execution attempt an approval authorizes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ApprovalAttempt {
+    Initial,
+    SandboxedRetry,
+    UnsandboxedRetry,
+}
+
+impl ApprovalCtx<'_> {
+    /// Permissions the reviewed attempt really runs with, so an unsandboxed retry
+    /// is never reviewed or cached as if it were still sandboxed.
+    pub(crate) fn reviewed_permissions(
+        &self,
+        sandbox_permissions: SandboxPermissions,
+        additional_permissions: Option<&AdditionalPermissionProfile>,
+    ) -> (SandboxPermissions, Option<AdditionalPermissionProfile>) {
+        match self.attempt {
+            ApprovalAttempt::Initial | ApprovalAttempt::SandboxedRetry => {
+                (sandbox_permissions, additional_permissions.cloned())
+            }
+            ApprovalAttempt::UnsandboxedRetry => (SandboxPermissions::RequireEscalated, None),
+        }
+    }
+
+    /// A retry gets its own id: a late reply to the first prompt must never approve it.
+    pub(crate) fn command_approval_id(&self) -> Option<String> {
+        match self.attempt {
+            ApprovalAttempt::Initial => None,
+            ApprovalAttempt::SandboxedRetry | ApprovalAttempt::UnsandboxedRetry => {
+                Some(format!("{SANDBOX_RETRY_APPROVAL_PREFIX}{}", Uuid::new_v4()))
+            }
+        }
+    }
 }
 
 pub(crate) use super::approvals::ApprovalAction;
@@ -148,6 +187,17 @@ impl PermissionRequestPayload {
             tool_name: HookToolName::bash(),
             tool_input: serde_json::Value::Object(tool_input),
         }
+    }
+
+    /// Tells hooks when the command is going to run outside the sandbox.
+    pub(crate) fn with_sandbox_permissions(
+        mut self,
+        sandbox_permissions: SandboxPermissions,
+    ) -> Self {
+        if sandbox_permissions.requires_escalated_permissions() {
+            self.tool_input["sandbox_permissions"] = serde_json::json!(sandbox_permissions);
+        }
+        self
     }
 }
 
@@ -327,12 +377,11 @@ pub(crate) trait Approvable<Req> {
         SandboxPermissions::UseDefault
     }
 
-    fn should_bypass_approval(&self, policy: AskForApproval, already_approved: bool) -> bool {
-        if already_approved {
-            // We do not ask one more time
-            return true;
-        }
-        matches!(policy, AskForApproval::Never)
+    /// Whether an unsandboxed retry stays within what the first approval covered.
+    /// A sandboxed command does not: dropping its sandbox needs a new decision.
+    fn retry_keeps_approved_scope(&self, req: &Req) -> bool {
+        self.sandbox_permissions(req)
+            .requires_escalated_permissions()
     }
 
     /// Return `Some(_)` to specify a custom exec approval requirement, or `None`
@@ -343,7 +392,11 @@ pub(crate) trait Approvable<Req> {
 
     /// Return hook input for approval-time policy hooks when this runtime wants
     /// hook evaluation to run before guardian or user approval.
-    fn permission_request_payload(&self, _req: &Req) -> Option<PermissionRequestPayload> {
+    fn permission_request_payload(
+        &self,
+        _req: &Req,
+        _ctx: &ApprovalCtx<'_>,
+    ) -> Option<PermissionRequestPayload> {
         None
     }
 

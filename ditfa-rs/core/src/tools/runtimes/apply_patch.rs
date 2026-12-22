@@ -91,8 +91,10 @@ impl ApplyPatchRuntime {
             return None;
         }
 
-        let permissions =
-            effective_permission_profile(attempt.permissions, req.additional_permissions.as_ref());
+        let permissions = effective_permission_profile(
+            attempt.exec_server_permissions,
+            req.additional_permissions.as_ref(),
+        );
         Some(FileSystemSandboxContext {
             permissions: permissions.into(),
             cwd: Some(attempt.sandbox_cwd.clone()),
@@ -198,9 +200,15 @@ impl Approvable<ApplyPatchRequest> for ApplyPatchRuntime {
         Some(req.exec_approval_requirement.clone())
     }
 
+    /// A retry applies the same reviewed edits.
+    fn retry_keeps_approved_scope(&self, _req: &ApplyPatchRequest) -> bool {
+        true
+    }
+
     fn permission_request_payload(
         &self,
         req: &ApplyPatchRequest,
+        _ctx: &ApprovalCtx<'_>,
     ) -> Option<PermissionRequestPayload> {
         Some(PermissionRequestPayload {
             tool_name: HookToolName::apply_patch(),

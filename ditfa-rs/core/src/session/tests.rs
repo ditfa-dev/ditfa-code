@@ -4263,6 +4263,8 @@ async fn build_test_config(ditfa_home: &Path) -> Config {
         .ditfa_home(ditfa_home.to_path_buf())
         .harness_overrides(ConfigOverrides {
             model: Some("gpt-5.5".to_string()),
+            // The Ditfa default has no bundled model catalog.
+            model_provider: Some("openai".to_string()),
             ..Default::default()
         })
         .build()

@@ -200,7 +200,7 @@ pub(super) async fn resolve_tool_apporval<Rq, Out, T>(
 where
     T: ToolRuntime<Rq, Out>,
 {
-    if let Some(permission_request) = tool.permission_request_payload(req) {
+    if let Some(permission_request) = tool.permission_request_payload(req, &ctx) {
         match run_permission_request_hooks(
             ctx.session,
             ctx.turn,

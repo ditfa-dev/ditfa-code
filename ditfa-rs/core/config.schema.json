@@ -5525,7 +5525,9 @@
       "type": "object"
     },
     "project_doc_fallback_filenames": {
-      "default": [],
+      "default": [
+        "CLAUDE.md"
+      ],
       "description": "Ordered list of fallback filenames to look for when AGENTS.md is missing.",
       "items": {
         "type": "string"

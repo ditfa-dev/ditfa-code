@@ -39,6 +39,8 @@ pub struct ChatCompletionsOptions {
     pub session_id: Option<String>,
     pub thread_id: Option<String>,
     pub extra_headers: HeaderMap,
+    /// Send earlier reasoning back as `reasoning_content` on assistant messages with tool calls.
+    pub replay_reasoning: bool,
 }
 
 /// Model chosen for `auto` (or for a model the server does not know), per base URL, so the
@@ -87,13 +89,23 @@ fn is_model_not_found(err: &ApiError) -> bool {
     }
 }
 
-/// First model id in an OpenAI-style `GET /models` listing.
+/// The default (or else the first) model id in an OpenAI-style `GET /models` listing.
 pub(crate) fn first_model_id(listing: &Value) -> Option<String> {
-    listing
+    let models = listing
         .get("data")
         .or_else(|| listing.get("models"))
-        .and_then(Value::as_array)?
+        .and_then(Value::as_array)?;
+    let is_default = |model: &&Value| {
+        model
+            .get("is_default")
+            .or_else(|| model.get("isDefault"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    models
         .iter()
+        .filter(is_default)
+        .chain(models.iter())
         .find_map(|model| {
             model
                 .get("id")
@@ -171,6 +183,7 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
             session_id,
             thread_id,
             extra_headers,
+            replay_reasoning,
         } = options;
         let mut headers = extra_headers;
         if let Some(ref thread_id) = thread_id {
@@ -186,8 +199,13 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
         } else if let Some(substitute) = cached_model(&substitute_key) {
             request.model = substitute;
         }
+        // The option describes the requested model, not a substitute.
+        let replay_reasoning = replay_reasoning && request.model == requested_model;
 
-        match self.stream_once(&request, headers.clone()).await {
+        match self
+            .stream_once(&request, headers.clone(), replay_reasoning)
+            .await
+        {
             Err(err) if request.model == requested_model && is_model_not_found(&err) => {
                 let fallback = self.discover_model().await?;
                 if fallback == requested_model {
@@ -198,7 +216,8 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
                 );
                 remember_model(&substitute_key, &fallback);
                 request.model = fallback;
-                self.stream_once(&request, headers).await
+                self.stream_once(&request, headers, /*replay_reasoning*/ false)
+                    .await
             }
             result => result,
         }
@@ -208,8 +227,9 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
         &self,
         request: &ResponsesApiRequest,
         headers: HeaderMap,
+        replay_reasoning: bool,
     ) -> Result<ResponseStream, ApiError> {
-        let (body, tool_map) = build_chat_request(request)?;
+        let (body, tool_map) = build_chat_request(request, replay_reasoning)?;
         let body = EncodedJsonBody::encode(&body)
             .map_err(|e| ApiError::Stream(format!("failed to encode chat request: {e}")))?;
         let stream_response = self

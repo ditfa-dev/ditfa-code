@@ -1285,12 +1285,14 @@ fn provider_specific_auth_check(
     details.push(format!(
         "model provider requires OpenAI auth: {requires_openai_auth}"
     ));
-    if requires_openai_auth {
+    // A provider with a stored login (Ditfa) still accepts its env var first.
+    let env_key_present = provider_env_key.is_some_and(&env_var_present);
+    if requires_openai_auth && !env_key_present {
         return None;
     }
 
     match provider_env_key {
-        Some(env_key) if env_var_present(env_key) => {
+        Some(env_key) if env_key_present => {
             details.push(format!("provider auth env var: {env_key} (present)"));
             Some(
                 DoctorCheck::new(

@@ -8,6 +8,7 @@ use ditfa_mcp::ToolInfo;
 use ditfa_model_provider::create_model_provider;
 use ditfa_model_provider_info::AMAZON_BEDROCK_PROVIDER_ID;
 use ditfa_model_provider_info::ModelProviderInfo;
+use ditfa_model_provider_info::WireApi;
 use ditfa_protocol::config_types::WebSearchMode;
 use ditfa_protocol::dynamic_tools::DynamicToolSpec;
 use ditfa_protocol::openai_models::ApplyPatchToolType;
@@ -671,6 +672,55 @@ async fn environment_count_controls_environment_backed_tools() {
         multiple_environments.visible_spec("view_image"),
         "environment_id"
     ));
+}
+
+#[tokio::test]
+async fn chat_wire_offers_apply_patch_without_model_metadata() {
+    for (wire_api, offered) in [(WireApi::Responses, false), (WireApi::Chat, true)] {
+        let plan = probe(|turn| {
+            turn.model_info.apply_patch_tool_type = None;
+            let mut provider_info = turn.config.model_provider.clone();
+            provider_info.wire_api = wire_api;
+            turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
+        })
+        .await;
+        if offered {
+            plan.assert_visible_contains(&["apply_patch"]);
+        } else {
+            plan.assert_visible_lacks(&["apply_patch"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn chat_provider_with_a_search_endpoint_offers_web_search() {
+    for (wire_api, has_endpoint, offered) in [
+        (WireApi::Chat, true, true),
+        (WireApi::Chat, false, false),
+        (WireApi::Responses, true, false),
+    ] {
+        let plan = probe_with(
+            |turn| {
+                let mut provider_info = turn.config.model_provider.clone();
+                provider_info.wire_api = wire_api;
+                provider_info.supports_standalone_web_search = has_endpoint;
+                turn.provider = create_model_provider(provider_info, turn.auth_manager.clone());
+            },
+            ToolPlanInputs {
+                extension_tool_executors: vec![Arc::new(TestNamespaceExtensionTool {
+                    namespace: "web",
+                    tool_name: "run",
+                })],
+                ..Default::default()
+            },
+        )
+        .await;
+        if offered {
+            plan.assert_visible_contains(&["web"]);
+        } else {
+            plan.assert_visible_lacks(&["web"]);
+        }
+    }
 }
 
 #[tokio::test]

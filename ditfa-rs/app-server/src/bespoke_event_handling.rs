@@ -89,6 +89,7 @@ use ditfa_app_server_protocol::item_event_to_server_notification;
 use ditfa_core::DitfaThread;
 use ditfa_core::ThreadManager;
 use ditfa_protocol::ThreadId;
+use ditfa_protocol::approvals::SANDBOX_RETRY_APPROVAL_PREFIX;
 use ditfa_protocol::items::CollabAgentTool as CoreCollabAgentTool;
 use ditfa_protocol::items::TurnItem as CoreTurnItem;
 use ditfa_protocol::models::AdditionalPermissionProfile as CoreAdditionalPermissionProfile;
@@ -633,7 +634,7 @@ pub(crate) async fn apply_bespoke_event_handling(
                         Some(completion_item),
                     ),
                 };
-            if approval_id.is_none()
+            if !is_subcommand_approval(approval_id.as_deref())
                 && let Some(completion_item) = completion_item.as_ref()
             {
                 start_command_execution_item(
@@ -2028,7 +2029,7 @@ async fn on_command_execution_request_approval_response(
         // For regular shell/unified_exec approvals, approval_id is null.
         // For zsh-fork subcommand approvals, approval_id is present and
         // item_id points to the parent command item.
-        if approval_id.is_some() {
+        if is_subcommand_approval(approval_id.as_deref()) {
             let state = thread_state.lock().await;
             state
                 .turn_summary
@@ -2069,6 +2070,11 @@ async fn on_command_execution_request_approval_response(
     {
         error!("failed to submit ExecApproval: {err}");
     }
+}
+
+/// Sandbox retries also carry an approval id, but they review the command item itself.
+fn is_subcommand_approval(approval_id: Option<&str>) -> bool {
+    approval_id.is_some_and(|id| !id.starts_with(SANDBOX_RETRY_APPROVAL_PREFIX))
 }
 
 fn now_unix_timestamp_ms() -> i64 {
@@ -4033,5 +4039,13 @@ mod tests {
         }
         assert!(rx.try_recv().is_err(), "no extra messages expected");
         Ok(())
+    }
+
+    #[test]
+    fn sandbox_retry_approval_belongs_to_the_command_item() {
+        let retry_id = format!("{SANDBOX_RETRY_APPROVAL_PREFIX}1");
+        let decisions =
+            [None, Some(retry_id.as_str()), Some("subcommand-1")].map(is_subcommand_approval);
+        assert_eq!(decisions, [false, false, true]);
     }
 }

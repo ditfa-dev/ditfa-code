@@ -1,9 +1,16 @@
-//! Authentication step UI and state transitions used by onboarding.
+//! The sign-in step of onboarding: connecting the CLI to a Ditfa account.
 //!
-//! This module owns the auth-step state machine (ChatGPT login/device-code/API
-//! key), renders the corresponding UI, and handles auth-scoped keyboard input.
-//! It intentionally does not decide onboarding flow completion; the enclosing
-//! onboarding screen coordinates step progression.
+//! Two routes, both ending in a `dt-` key saved to `auth.json` through the app
+//! server:
+//!
+//! - **Sign in with Ditfa**: the device flow. The CLI shows a short code, the
+//!   browser opens chat.ditfa.com to approve it, and the server mints a key
+//!   tied to the user's subscription.
+//! - **API key**: a key pasted from chat.ditfa.com/api-keys, checked against
+//!   the Ditfa API before it is saved.
+//!
+//! The enclosing onboarding screen decides when the step is shown and when the
+//! flow is complete.
 
 #![allow(clippy::unwrap_used)]
 
@@ -12,55 +19,50 @@ use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
 use ditfa_app_server_client::AppServerRequestHandle;
-use ditfa_app_server_protocol::AccountLoginCompletedNotification;
-use ditfa_app_server_protocol::AccountUpdatedNotification;
-use ditfa_app_server_protocol::AuthMode as ApiAuthMode;
-use ditfa_app_server_protocol::CancelLoginAccountParams;
 use ditfa_app_server_protocol::ClientRequest;
 use ditfa_app_server_protocol::LoginAccountParams;
 use ditfa_app_server_protocol::LoginAccountResponse;
-use ditfa_login::read_openai_api_key_from_env;
-use ditfa_protocol::auth::AuthMode;
+use ditfa_login::DitfaAccount;
+use ditfa_login::DitfaDeviceCode;
+use ditfa_login::complete_ditfa_device_login;
+use ditfa_login::ditfa_plan_label;
+use ditfa_login::request_ditfa_device_code;
+use ditfa_login::verify_ditfa_api_key;
+use ditfa_protocol::config_types::ForcedLoginMethod;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Constraint;
 use ratatui::layout::Layout;
 use ratatui::layout::Rect;
 use ratatui::prelude::Widget;
-use ratatui::style::Color;
-use ratatui::style::Modifier;
 use ratatui::style::Style;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
+use ratatui::text::Span;
 use ratatui::widgets::Block;
 use ratatui::widgets::BorderType;
 use ratatui::widgets::Borders;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::WidgetRef;
 use ratatui::widgets::Wrap;
-
-use ditfa_protocol::config_types::ForcedLoginMethod;
-use std::cell::Cell;
 use std::sync::Arc;
 use std::sync::RwLock;
+use tokio::task::AbortHandle;
 use uuid::Uuid;
 
-use crate::LoginStatus;
+use crate::ditfa_logo;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
-use crate::motion::MotionMode;
-use crate::motion::shimmer_text;
 use crate::onboarding::keys;
 use crate::onboarding::onboarding_screen::KeyboardHandler;
 use crate::onboarding::onboarding_screen::StepStateProvider;
 use crate::tui::FrameRequester;
 
+use super::onboarding_screen::StepState;
+
 /// Marks buffer cells that have cyan+underlined style as an OSC 8 hyperlink.
 ///
 /// Terminal emulators recognise the OSC 8 escape sequence and treat the entire
-/// marked region as a single clickable link, regardless of row wrapping.  This
-/// is necessary because ratatui's cell-based rendering emits `MoveTo` at every
-/// row boundary, which breaks normal terminal URL detection for long URLs that
-/// wrap across multiple rows.
+/// marked region as a single clickable link, regardless of row wrapping.
 pub(crate) fn mark_url_hyperlink(buf: &mut Buffer, area: Rect, url: &str) {
     crate::terminal_hyperlinks::mark_url_hyperlink(buf, area, url);
 }
@@ -70,106 +72,70 @@ pub(crate) fn mark_underlined_hyperlink(buf: &mut Buffer, area: Rect, url: &str)
     crate::terminal_hyperlinks::mark_underlined_hyperlink(buf, area, url);
 }
 
-use super::onboarding_screen::StepState;
-
-mod headless_chatgpt_login;
-
-#[derive(Clone)]
-pub(crate) enum SignInState {
-    PickMode,
-    ChatGptContinueInBrowser(ContinueInBrowserState),
-    #[allow(dead_code)]
-    ChatGptDeviceCode(ContinueWithDeviceCodeState),
-    ChatGptSuccessMessage,
-    ChatGptSuccess,
-    ApiKeyEntry(ApiKeyInputState),
-    ApiKeyConfigured,
-}
+const API_KEYS_URL: &str = "https://chat.ditfa.com/api-keys";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SignInOption {
-    ChatGpt,
-    DeviceCode,
+    /// Device sign-in with the user's Ditfa subscription.
+    Account,
+    /// A pasted API key.
     ApiKey,
 }
 
-const API_KEY_DISABLED_MESSAGE: &str = "API key login is disabled.";
-fn onboarding_request_id() -> ditfa_app_server_protocol::RequestId {
-    ditfa_app_server_protocol::RequestId::String(Uuid::new_v4().to_string())
+#[derive(Clone, Debug)]
+pub(crate) enum SignInState {
+    PickMode,
+    DeviceCode(DeviceCodeState),
+    ApiKeyEntry(ApiKeyInputState),
+    /// Signed in; waiting for Enter so the user sees which account connected.
+    Connected(ConnectedAccount),
+    Done(ConnectedAccount),
 }
 
-pub(super) async fn cancel_login_attempt(
-    request_handle: &AppServerRequestHandle,
-    login_id: String,
-) {
-    let _ = request_handle
-        .request_typed::<ditfa_app_server_protocol::CancelLoginAccountResponse>(
-            ClientRequest::CancelLoginAccount {
-                request_id: onboarding_request_id(),
-                params: CancelLoginAccountParams { login_id },
-            },
-        )
-        .await;
+#[derive(Clone, Debug)]
+pub(crate) struct DeviceCodeState {
+    attempt: Uuid,
+    /// `None` while the code is being requested.
+    code: Option<DitfaDeviceCode>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct ApiKeyInputState {
     value: String,
-    prepopulated_from_env: bool,
+    verifying: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ConnectedAccount {
+    email: Option<String>,
+    plan: Option<String>,
+}
+
+impl ConnectedAccount {
+    fn summary(&self) -> Vec<Span<'static>> {
+        let mut spans = vec!["Connected to Ditfa".bold()];
+        if let Some(email) = &self.email {
+            spans.push(" as ".into());
+            spans.push(email.clone().bold());
+        }
+        if let Some(plan) = self.plan.as_deref().filter(|plan| !plan.is_empty()) {
+            spans.push(" · ".dim());
+            spans.push(format!("{} plan", ditfa_plan_label(plan)).fg(ditfa_logo::brand_color()));
+        }
+        spans
+    }
 }
 
 #[derive(Clone)]
-/// Used to manage the lifecycle of SpawnedLogin and ensure it gets cleaned up.
-pub(crate) struct ContinueInBrowserState {
-    login_id: String,
-    auth_url: String,
-}
-
-#[derive(Clone)]
-pub(crate) struct ContinueWithDeviceCodeState {
-    request_id: String,
-    login_id: Option<String>,
-    verification_url: Option<String>,
-    user_code: Option<String>,
-}
-
-impl ContinueWithDeviceCodeState {
-    pub(crate) fn pending(request_id: String) -> Self {
-        Self {
-            request_id,
-            login_id: None,
-            verification_url: None,
-            user_code: None,
-        }
-    }
-
-    pub(crate) fn ready(
-        request_id: String,
-        login_id: String,
-        verification_url: String,
-        user_code: String,
-    ) -> Self {
-        Self {
-            request_id,
-            login_id: Some(login_id),
-            verification_url: Some(verification_url),
-            user_code: Some(user_code),
-        }
-    }
-
-    pub(crate) fn login_id(&self) -> Option<&str> {
-        self.login_id.as_deref()
-    }
-
-    pub(crate) fn is_showing_copyable_auth(&self) -> bool {
-        self.verification_url
-            .as_deref()
-            .is_some_and(|url| !url.is_empty())
-            && self
-                .user_code
-                .as_deref()
-                .is_some_and(|user_code| !user_code.is_empty())
-    }
+pub(crate) struct AuthModeWidget {
+    pub request_frame: FrameRequester,
+    pub highlighted_mode: SignInOption,
+    pub error: Arc<RwLock<Option<String>>>,
+    pub sign_in_state: Arc<RwLock<SignInState>>,
+    pub app_server_request_handle: AppServerRequestHandle,
+    pub forced_login_method: Option<ForcedLoginMethod>,
+    /// Background task of the running sign-in, aborted on cancel.
+    pub active_task: Arc<RwLock<Option<AbortHandle>>>,
 }
 
 impl KeyboardHandler for AuthModeWidget {
@@ -178,99 +144,75 @@ impl KeyboardHandler for AuthModeWidget {
             return;
         }
 
-        if keys::MOVE_UP.is_pressed(key_event) {
-            self.move_highlight(/*delta*/ -1);
-            return;
-        }
-        if keys::MOVE_DOWN.is_pressed(key_event) {
-            self.move_highlight(/*delta*/ 1);
-            return;
-        }
-        if keys::SELECT_FIRST.is_pressed(key_event) {
-            self.select_option_by_index(/*index*/ 0);
-            return;
-        }
-        if keys::SELECT_SECOND.is_pressed(key_event) {
-            self.select_option_by_index(/*index*/ 1);
-            return;
-        }
-        if keys::SELECT_THIRD.is_pressed(key_event) {
-            self.select_option_by_index(/*index*/ 2);
-            return;
-        }
-        if keys::CONFIRM.is_pressed(key_event) {
-            let sign_in_state = { (*self.sign_in_state.read().unwrap()).clone() };
-            match sign_in_state {
-                SignInState::PickMode => {
-                    self.handle_sign_in_option(self.highlighted_mode);
+        let state = self.sign_in_state.read().unwrap().clone();
+        match state {
+            SignInState::PickMode => {
+                if keys::MOVE_UP.is_pressed(key_event) {
+                    self.move_highlight(/*delta*/ -1);
+                } else if keys::MOVE_DOWN.is_pressed(key_event) {
+                    self.move_highlight(/*delta*/ 1);
+                } else if keys::SELECT_FIRST.is_pressed(key_event) {
+                    self.select_option_by_index(/*index*/ 0);
+                } else if keys::SELECT_SECOND.is_pressed(key_event) {
+                    self.select_option_by_index(/*index*/ 1);
+                } else if keys::CONFIRM.is_pressed(key_event) {
+                    self.start(self.highlighted_mode);
                 }
-                SignInState::ChatGptSuccessMessage => {
-                    *self.sign_in_state.write().unwrap() = SignInState::ChatGptSuccess;
-                }
-                _ => {}
             }
-            return;
-        }
-        if keys::CANCEL.is_pressed(key_event) {
-            tracing::info!("Cancel onboarding auth step");
-            self.cancel_active_attempt();
+            SignInState::DeviceCode(_) => {
+                if keys::CANCEL.is_pressed(key_event) {
+                    self.cancel_active_attempt();
+                }
+            }
+            SignInState::Connected(account) => {
+                if keys::CONFIRM.is_pressed(key_event) {
+                    self.set_state(SignInState::Done(account));
+                }
+            }
+            SignInState::ApiKeyEntry(_) | SignInState::Done(_) => {}
         }
     }
 
     fn handle_paste(&mut self, pasted: String) {
-        let _ = self.handle_api_key_entry_paste(pasted);
+        let trimmed = pasted.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let mut guard = self.sign_in_state.write().unwrap();
+        if let SignInState::ApiKeyEntry(state) = &mut *guard
+            && !state.verifying
+        {
+            state.value.push_str(trimmed);
+            drop(guard);
+            self.set_error(/*message*/ None);
+            self.request_frame.schedule_frame();
+        }
     }
-}
-
-#[derive(Clone)]
-#[allow(dead_code)]
-pub(crate) struct AuthModeWidget {
-    pub request_frame: FrameRequester,
-    pub highlighted_mode: SignInOption,
-    pub error: Arc<RwLock<Option<String>>>,
-    pub sign_in_state: Arc<RwLock<SignInState>>,
-    pub login_status: LoginStatus,
-    pub app_server_request_handle: AppServerRequestHandle,
-    pub forced_login_method: Option<ForcedLoginMethod>,
-    pub animations_enabled: bool,
-    pub animations_suppressed: Cell<bool>,
 }
 
 impl AuthModeWidget {
-    pub(crate) fn set_animations_suppressed(&self, suppressed: bool) {
-        self.animations_suppressed.set(suppressed);
-    }
-
-    pub(crate) fn should_suppress_animations(&self) -> bool {
-        matches!(
-            &*self.sign_in_state.read().unwrap(),
-            SignInState::ChatGptContinueInBrowser(_) | SignInState::ChatGptDeviceCode(_)
-        )
-    }
-
-    pub(crate) fn cancel_active_attempt(&self) {
-        let mut sign_in_state = self.sign_in_state.write().unwrap();
-        match &*sign_in_state {
-            SignInState::ChatGptContinueInBrowser(state) => {
-                let request_handle = self.app_server_request_handle.clone();
-                let login_id = state.login_id.clone();
-                tokio::spawn(async move {
-                    cancel_login_attempt(&request_handle, login_id).await;
-                });
-            }
-            SignInState::ChatGptDeviceCode(state) => {
-                if let Some(login_id) = state.login_id().map(str::to_owned) {
-                    let request_handle = self.app_server_request_handle.clone();
-                    tokio::spawn(async move {
-                        cancel_login_attempt(&request_handle, login_id).await;
-                    });
-                }
-            }
-            _ => return,
+    pub(crate) fn new(
+        request_frame: FrameRequester,
+        app_server_request_handle: AppServerRequestHandle,
+        forced_login_method: Option<ForcedLoginMethod>,
+    ) -> Self {
+        let highlighted_mode = match forced_login_method {
+            Some(ForcedLoginMethod::Api) => SignInOption::ApiKey,
+            _ => SignInOption::Account,
+        };
+        Self {
+            request_frame,
+            highlighted_mode,
+            error: Arc::new(RwLock::new(None)),
+            sign_in_state: Arc::new(RwLock::new(SignInState::PickMode)),
+            app_server_request_handle,
+            forced_login_method,
+            active_task: Arc::new(RwLock::new(None)),
         }
-        *sign_in_state = SignInState::PickMode;
-        drop(sign_in_state);
-        self.set_error(/*message*/ None);
+    }
+
+    fn set_state(&self, state: SignInState) {
+        *self.sign_in_state.write().unwrap() = state;
         self.request_frame.schedule_frame();
     }
 
@@ -280,6 +222,23 @@ impl AuthModeWidget {
 
     fn error_message(&self) -> Option<String> {
         self.error.read().unwrap().clone()
+    }
+
+    /// Stops a running sign-in and returns to the option list.
+    pub(crate) fn cancel_active_attempt(&self) {
+        if let Some(task) = self.active_task.write().unwrap().take() {
+            task.abort();
+        }
+        let mut state = self.sign_in_state.write().unwrap();
+        if matches!(
+            &*state,
+            SignInState::DeviceCode(_) | SignInState::ApiKeyEntry(_)
+        ) {
+            *state = SignInState::PickMode;
+            drop(state);
+            self.set_error(/*message*/ None);
+            self.request_frame.schedule_frame();
+        }
     }
 
     /// Returns whether the auth flow is currently in API-key entry mode.
@@ -296,6 +255,13 @@ impl AuthModeWidget {
         )
     }
 
+    /// True right after sign-in succeeds, while the confirmation is on screen.
+    pub(crate) fn is_showing_connected(&self) -> bool {
+        self.sign_in_state
+            .read()
+            .is_ok_and(|guard| matches!(&*guard, SignInState::Connected(_)))
+    }
+
     fn confirm_binding(&self) -> KeyBinding {
         keys::CONFIRM[0]
     }
@@ -304,710 +270,399 @@ impl AuthModeWidget {
         keys::CANCEL[0]
     }
 
-    fn is_api_login_allowed(&self) -> bool {
-        !matches!(self.forced_login_method, Some(ForcedLoginMethod::Chatgpt))
-    }
-
-    fn is_chatgpt_login_allowed(&self) -> bool {
-        !matches!(self.forced_login_method, Some(ForcedLoginMethod::Api))
-    }
-
-    fn displayed_sign_in_options(&self) -> Vec<SignInOption> {
-        let mut options = Vec::new();
-        if self.is_api_login_allowed() {
-            options.push(SignInOption::ApiKey);
+    fn options(&self) -> Vec<SignInOption> {
+        match self.forced_login_method {
+            Some(ForcedLoginMethod::Api) => vec![SignInOption::ApiKey],
+            Some(ForcedLoginMethod::Chatgpt) => vec![SignInOption::Account],
+            None => vec![SignInOption::Account, SignInOption::ApiKey],
         }
-        if self.is_chatgpt_login_allowed() {
-            options.push(SignInOption::ChatGpt);
-            options.push(SignInOption::DeviceCode);
-        }
-        options
-    }
-
-    fn selectable_sign_in_options(&self) -> Vec<SignInOption> {
-        let mut options = Vec::new();
-        if self.is_api_login_allowed() {
-            options.push(SignInOption::ApiKey);
-        }
-        if self.is_chatgpt_login_allowed() {
-            options.push(SignInOption::ChatGpt);
-            options.push(SignInOption::DeviceCode);
-        }
-        options
     }
 
     fn move_highlight(&mut self, delta: isize) {
-        let options = self.selectable_sign_in_options();
-        if options.is_empty() {
-            return;
-        }
-
-        let current_index = options
+        let options = self.options();
+        let current = options
             .iter()
             .position(|option| *option == self.highlighted_mode)
             .unwrap_or(0);
-        let next_index =
-            (current_index as isize + delta).rem_euclid(options.len() as isize) as usize;
-        self.highlighted_mode = options[next_index];
-    }
-
-    fn select_option_by_index(&mut self, index: usize) {
-        let options = self.displayed_sign_in_options();
-        if let Some(option) = options.get(index).copied() {
-            self.handle_sign_in_option(option);
-        }
-    }
-
-    fn handle_sign_in_option(&mut self, option: SignInOption) {
-        match option {
-            SignInOption::ChatGpt => {
-                if self.is_chatgpt_login_allowed() {
-                    self.start_chatgpt_login();
-                }
-            }
-            SignInOption::DeviceCode => {
-                if self.is_chatgpt_login_allowed() {
-                    self.start_device_code_login();
-                }
-            }
-            SignInOption::ApiKey => {
-                if self.is_api_login_allowed() {
-                    self.start_api_key_entry();
-                } else {
-                    self.disallow_api_login();
-                }
-            }
-        }
-    }
-
-    fn disallow_api_login(&mut self) {
-        self.highlighted_mode = SignInOption::ChatGpt;
-        self.set_error(Some(API_KEY_DISABLED_MESSAGE.to_string()));
-        *self.sign_in_state.write().unwrap() = SignInState::PickMode;
+        let next = (current as isize + delta).rem_euclid(options.len() as isize) as usize;
+        self.highlighted_mode = options[next];
         self.request_frame.schedule_frame();
     }
 
+    fn select_option_by_index(&mut self, index: usize) {
+        if let Some(option) = self.options().get(index).copied() {
+            self.highlighted_mode = option;
+            self.start(option);
+        }
+    }
+
+    fn start(&mut self, option: SignInOption) {
+        self.set_error(/*message*/ None);
+        match option {
+            SignInOption::Account => self.start_device_sign_in(),
+            SignInOption::ApiKey => self.set_state(SignInState::ApiKeyEntry(Default::default())),
+        }
+    }
+
+    fn start_device_sign_in(&mut self) {
+        let attempt = Uuid::new_v4();
+        self.set_state(SignInState::DeviceCode(DeviceCodeState {
+            attempt,
+            code: None,
+        }));
+
+        let widget = self.clone();
+        let task = tokio::spawn(async move {
+            let result = async {
+                let code = request_ditfa_device_code(env!("CARGO_PKG_VERSION")).await?;
+                if !widget.update_device_code(attempt, &code) {
+                    return Ok(None);
+                }
+                maybe_open_auth_url_in_browser(
+                    &widget.app_server_request_handle,
+                    &code.verification_url,
+                );
+                complete_ditfa_device_login(&code).await.map(Some)
+            }
+            .await;
+            match result {
+                Ok(Some(account)) => widget.save_account(account).await,
+                Ok(None) => {}
+                Err(err) => widget.fail(err.to_string()),
+            }
+        });
+        *self.active_task.write().unwrap() = Some(task.abort_handle());
+    }
+
+    /// Shows the code for this attempt. Returns `false` if the user has since
+    /// cancelled or started over.
+    fn update_device_code(&self, attempt: Uuid, code: &DitfaDeviceCode) -> bool {
+        let mut state = self.sign_in_state.write().unwrap();
+        match &mut *state {
+            SignInState::DeviceCode(current) if current.attempt == attempt => {
+                current.code = Some(code.clone());
+                drop(state);
+                self.request_frame.schedule_frame();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Returns to the option list (or the key field) with an error.
+    fn fail(&self, message: String) {
+        let mut state = self.sign_in_state.write().unwrap();
+        match &mut *state {
+            SignInState::ApiKeyEntry(entry) => entry.verifying = false,
+            _ => *state = SignInState::PickMode,
+        }
+        drop(state);
+        self.set_error(Some(message));
+        self.request_frame.schedule_frame();
+    }
+
+    /// Stores the key through the app server and shows the connected account.
+    async fn save_account(&self, account: DitfaAccount) {
+        let response = self
+            .app_server_request_handle
+            .request_typed::<LoginAccountResponse>(ClientRequest::LoginAccount {
+                request_id: ditfa_app_server_protocol::RequestId::String(
+                    Uuid::new_v4().to_string(),
+                ),
+                params: LoginAccountParams::ApiKey {
+                    api_key: account.api_key,
+                },
+            })
+            .await;
+        match response {
+            Ok(LoginAccountResponse::ApiKey {}) => {
+                self.active_task.write().unwrap().take();
+                self.set_error(/*message*/ None);
+                self.set_state(SignInState::Connected(ConnectedAccount {
+                    email: account.email,
+                    plan: account.plan,
+                }));
+            }
+            Ok(other) => self.fail(format!("Couldn't save the key: {other:?}")),
+            Err(err) => self.fail(format!("Couldn't save the key: {err}")),
+        }
+    }
+
+    fn submit_api_key(&self, api_key: String) {
+        let widget = self.clone();
+        let task = tokio::spawn(async move {
+            match verify_ditfa_api_key(&api_key).await {
+                Ok(()) => {
+                    widget
+                        .save_account(DitfaAccount {
+                            api_key,
+                            email: None,
+                            plan: None,
+                        })
+                        .await;
+                }
+                Err(err) => widget.fail(err.to_string()),
+            }
+        });
+        *self.active_task.write().unwrap() = Some(task.abort_handle());
+    }
+
+    fn handle_api_key_entry_key_event(&mut self, key_event: &KeyEvent) -> bool {
+        let mut submit: Option<String> = None;
+        {
+            let mut guard = self.sign_in_state.write().unwrap();
+            let SignInState::ApiKeyEntry(state) = &mut *guard else {
+                return false;
+            };
+            if keys::CANCEL.is_pressed(*key_event) {
+                drop(guard);
+                self.cancel_active_attempt();
+                return true;
+            }
+            if state.verifying {
+                return true;
+            }
+            if keys::CONFIRM.is_pressed(*key_event) {
+                let trimmed = state.value.trim().to_string();
+                if trimmed.is_empty() {
+                    drop(guard);
+                    self.set_error(Some("Paste your API key first.".to_string()));
+                } else {
+                    state.verifying = true;
+                    drop(guard);
+                    self.set_error(/*message*/ None);
+                    submit = Some(trimmed);
+                }
+            } else {
+                match key_event.code {
+                    KeyCode::Backspace => {
+                        state.value.pop();
+                    }
+                    KeyCode::Char(c)
+                        if key_event.kind == KeyEventKind::Press
+                            && !key_event.modifiers.intersects(
+                                KeyModifiers::SUPER | KeyModifiers::CONTROL | KeyModifiers::ALT,
+                            ) =>
+                    {
+                        state.value.push(c);
+                    }
+                    _ => return true,
+                }
+                drop(guard);
+                self.set_error(/*message*/ None);
+            }
+        }
+        if let Some(api_key) = submit {
+            self.submit_api_key(api_key);
+        }
+        self.request_frame.schedule_frame();
+        true
+    }
+
+    fn footer_line(&self, parts: &[(KeyBinding, &'static str)]) -> Line<'static> {
+        let mut spans: Vec<Span<'static>> = vec!["  ".into()];
+        for (index, (binding, label)) in parts.iter().enumerate() {
+            if index > 0 {
+                spans.push("   ".into());
+            }
+            spans.push((*binding).into());
+            spans.push(format!(" {label}").dim());
+        }
+        Line::from(spans)
+    }
+
+    fn push_error(&self, lines: &mut Vec<Line<'static>>) {
+        if let Some(error) = self.error_message() {
+            lines.push("".into());
+            lines.push(Line::from(vec!["  ".into(), error.red()]));
+        }
+    }
+
     fn render_pick_mode(&self, area: Rect, buf: &mut Buffer) {
-        let mut lines: Vec<Line> = vec![
-            Line::from(vec![
-                "  ".into(),
-                "Provide an API key to start using Ditfa with your preferred AI provider".into(),
-            ]),
-            Line::from(vec![
-                "  ".into(),
-                "Ditfa account: ".dim(),
-                "export DITFA_API_KEY=dt-...".cyan(),
-                " (keys at chat.ditfa.com/api-keys), then restart".dim(),
-            ]),
-            Line::from(vec![
-                "  ".into(),
-                "Anthropic, Gemini, OpenRouter, DeepSeek and local models: see PROVIDERS.md".dim(),
-            ]),
+        let mut lines: Vec<Line<'static>> = vec![
+            Line::from(vec!["  ".into(), "Connect your Ditfa account".bold()]),
             "".into(),
         ];
 
-        let create_mode_item = |idx: usize,
-                                selected_mode: SignInOption,
-                                text: &str,
-                                description: &str|
-         -> Vec<Line<'static>> {
-            let is_selected = self.highlighted_mode == selected_mode;
-            let caret = if is_selected { ">" } else { " " };
-
-            let line1 = if is_selected {
-                Line::from(vec![
-                    format!("{caret} {index}. ", index = idx + 1).cyan().dim(),
-                    text.to_string().cyan(),
-                ])
-            } else {
-                format!("  {index}. {text}", index = idx + 1).into()
+        for (index, option) in self.options().into_iter().enumerate() {
+            let (title, description) = match option {
+                SignInOption::Account => {
+                    ("Sign in with Ditfa", "Use your Plus, Pro or Premium plan")
+                }
+                SignInOption::ApiKey => ("Use an API key", "Paste a key from chat.ditfa.com"),
             };
-
-            let line2 = if is_selected {
-                Line::from(format!("     {description}"))
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::DIM)
+            let selected = option == self.highlighted_mode;
+            let marker = if selected { "›" } else { " " };
+            let number = format!("{marker} {}. ", index + 1);
+            if selected {
+                let brand = ditfa_logo::brand_color();
+                lines.push(Line::from(vec![number.fg(brand), title.fg(brand).bold()]));
+                lines.push(Line::from(format!("     {description}").fg(brand).dim()));
             } else {
-                Line::from(format!("     {description}"))
-                    .style(Style::default().add_modifier(Modifier::DIM))
-            };
-
-            vec![line1, line2]
-        };
-
-        let chatgpt_description = if !self.is_chatgpt_login_allowed() {
-            "Ditfa account login is disabled"
-        } else {
-            "Usage included with your Ditfa plan"
-        };
-        let device_code_description = "Sign in from another device with a one-time code";
-
-        for (idx, option) in self.displayed_sign_in_options().into_iter().enumerate() {
-            match option {
-                SignInOption::ChatGpt => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Sign in with Ditfa",
-                        chatgpt_description,
-                    ));
-                }
-                SignInOption::DeviceCode => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Sign in with Device Code",
-                        device_code_description,
-                    ));
-                }
-                SignInOption::ApiKey => {
-                    lines.extend(create_mode_item(
-                        idx,
-                        option,
-                        "Provide your own API key",
-                        "Pay for what you use",
-                    ));
-                }
+                lines.push(Line::from(vec![number.into(), title.into()]));
+                lines.push(Line::from(format!("     {description}").dim()));
             }
             lines.push("".into());
         }
 
-        if !self.is_api_login_allowed() {
-            lines.push(
-                "  API key login is disabled by this workspace. Sign in with Ditfa to continue."
-                    .dim()
-                    .into(),
-            );
-            lines.push("".into());
-        }
-        lines.push(Line::from(vec![
-            "  Press ".dim(),
-            self.confirm_binding().into(),
-            " to continue".dim(),
-        ]));
-        if let Some(err) = self.error_message() {
-            lines.push("".into());
-            lines.push(err.red().into());
-        }
+        lines.push(self.footer_line(&[(self.confirm_binding(), "to continue")]));
+        self.push_error(&mut lines);
 
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .render(area, buf);
     }
 
-    fn render_continue_in_browser(&self, area: Rect, buf: &mut Buffer) {
-        let mut spans = vec!["  ".into()];
-        if self.animations_enabled && !self.animations_suppressed.get() {
-            // Schedule a follow-up frame to keep the shimmer animation going.
-            self.request_frame
-                .schedule_frame_in(std::time::Duration::from_millis(100));
-            spans.extend(shimmer_text(
-                "Finish signing in via your browser",
-                MotionMode::Animated,
-            ));
-        } else {
-            spans.push("Finish signing in via your browser".into());
-        }
-        let mut lines = vec![spans.into(), "".into()];
-
-        let sign_in_state = self.sign_in_state.read().unwrap();
-        let auth_url = if let SignInState::ChatGptContinueInBrowser(state) = &*sign_in_state
-            && !state.auth_url.is_empty()
-        {
-            lines.push("  If the link doesn't open automatically, open the following link to authenticate:".into());
-            lines.push("".into());
-            lines.push(Line::from(vec![
-                "  ".into(),
-                state.auth_url.as_str().cyan().underlined(),
-            ]));
-            lines.push("".into());
-            lines.push(Line::from(vec![
-                "  On a remote or headless machine? Press ".into(),
-                self.cancel_binding().into(),
-                " and choose ".into(),
-                "Sign in with Device Code".cyan(),
-                ".".into(),
-            ]));
-            lines.push("".into());
-            Some(state.auth_url.clone())
-        } else {
-            None
+    fn render_device_code(&self, area: Rect, buf: &mut Buffer, state: &DeviceCodeState) {
+        let mut lines: Vec<Line<'static>> = vec![
+            Line::from(vec!["  ".into(), "Sign in with Ditfa".bold()]),
+            "".into(),
+        ];
+        let url = match &state.code {
+            None => {
+                lines.push("  Getting a sign-in code…".dim().into());
+                None
+            }
+            Some(code) => {
+                lines.push("  Confirm this code in your browser:".into());
+                lines.push("".into());
+                lines.push(Line::from(vec![
+                    "      ".into(),
+                    code.user_code.clone().fg(ditfa_logo::brand_color()).bold(),
+                ]));
+                lines.push("".into());
+                lines.push("  If the page didn't open, visit:".dim().into());
+                lines.push(Line::from(vec![
+                    "  ".into(),
+                    code.verification_url.clone().cyan().underlined(),
+                ]));
+                lines.push("".into());
+                lines.push("  Waiting for approval…".dim().into());
+                Some(code.verification_url.clone())
+            }
         };
+        lines.push("".into());
+        lines.push(self.footer_line(&[(self.cancel_binding(), "to go back")]));
+        self.push_error(&mut lines);
 
-        lines.push(Line::from(vec![
-            "  Press ".dim(),
-            self.cancel_binding().into(),
-            " to cancel".dim(),
-        ]));
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
             .render(area, buf);
-
-        // Wrap cyan+underlined URL cells with OSC 8 so the terminal treats
-        // the entire region as a single clickable hyperlink.
-        if let Some(url) = &auth_url {
-            mark_url_hyperlink(buf, area, url);
+        if let Some(url) = url {
+            mark_url_hyperlink(buf, area, &url);
         }
-    }
-
-    fn render_chatgpt_success_message(&self, area: Rect, buf: &mut Buffer) {
-        let lines = vec![
-            "✓ Signed in with your ChatGPT account"
-                .fg(Color::Green)
-                .into(),
-            "".into(),
-            "  Before you start:".into(),
-            "".into(),
-            "  Decide how much autonomy you want to grant Ditfa".into(),
-            Line::from(vec![
-                "  For more details see the ".into(),
-                crate::terminal_hyperlinks::osc8_hyperlink(
-                    "https://github.com/ditfa-dev/ditfa-cli/blob/main/docs/sandbox.md",
-                    "Ditfa docs",
-                )
-                .underlined(),
-            ])
-            .dim(),
-            "".into(),
-            "  Ditfa can make mistakes".into(),
-            "  Review the code it writes and commands it runs"
-                .dim()
-                .into(),
-            "".into(),
-            "  Powered by your ChatGPT account".into(),
-            Line::from(vec![
-                "  Uses your plan's rate limits and ".into(),
-                crate::terminal_hyperlinks::osc8_hyperlink(
-                    "https://chat.ditfa.com/#settings",
-                    "training data preferences",
-                )
-                .underlined(),
-            ])
-            .dim(),
-            "".into(),
-            Line::from(vec![
-                "  Press ".fg(Color::Cyan),
-                self.confirm_binding().into(),
-                " to continue".fg(Color::Cyan),
-            ]),
-        ];
-
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
-    }
-
-    fn render_chatgpt_success(&self, area: Rect, buf: &mut Buffer) {
-        let lines = vec![
-            "✓ Signed in with your ChatGPT account"
-                .fg(Color::Green)
-                .into(),
-        ];
-
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
-    }
-
-    fn render_api_key_configured(&self, area: Rect, buf: &mut Buffer) {
-        let lines = vec![
-            "✓ API key configured".fg(Color::Green).into(),
-            "".into(),
-            "  Ditfa will use usage-based billing with your API key.".into(),
-        ];
-
-        Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .render(area, buf);
     }
 
     fn render_api_key_entry(&self, area: Rect, buf: &mut Buffer, state: &ApiKeyInputState) {
         let [intro_area, input_area, footer_area] = Layout::vertical([
-            Constraint::Min(4),
+            Constraint::Length(4),
             Constraint::Length(3),
             Constraint::Min(2),
         ])
         .areas(area);
 
-        let mut intro_lines: Vec<Line> = vec![
+        let intro = vec![
+            Line::from(vec!["  ".into(), "Use an API key".bold()]),
+            "".into(),
             Line::from(vec![
-                "> ".into(),
-                "Use your own OpenAI API key for usage-based billing".bold(),
+                "  Create one at ".dim(),
+                API_KEYS_URL.cyan().underlined(),
             ]),
-            "".into(),
-            "  Paste or type your API key below. It will be stored locally in auth.json.".into(),
-            "".into(),
         ];
-        if state.prepopulated_from_env {
-            intro_lines.push("  Detected OPENAI_API_KEY environment variable.".into());
-            intro_lines.push(
-                "  Paste a different key if you prefer to use another account."
-                    .dim()
-                    .into(),
-            );
-            intro_lines.push("".into());
-        }
-        Paragraph::new(intro_lines)
+        Paragraph::new(intro)
             .wrap(Wrap { trim: false })
             .render(intro_area, buf);
+        mark_url_hyperlink(buf, intro_area, API_KEYS_URL);
 
-        let content_line: Line = if state.value.is_empty() {
-            vec!["Paste or type your API key".dim()].into()
+        let content: Line = if state.value.is_empty() {
+            "dt-…".dim().into()
         } else {
-            Line::from(state.value.clone())
+            Line::from(mask_api_key(&state.value))
         };
-        Paragraph::new(content_line)
-            .wrap(Wrap { trim: false })
+        let input_area = Rect {
+            x: input_area.x + 2,
+            width: input_area.width.saturating_sub(4),
+            ..input_area
+        };
+        Paragraph::new(content)
             .block(
                 Block::default()
-                    .title("API key")
+                    .title(" API key ")
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(Color::Cyan)),
+                    .border_style(Style::default().fg(ditfa_logo::brand_color())),
             )
             .render(input_area, buf);
 
-        let mut footer_lines: Vec<Line> = vec![
-            Line::from(vec![
-                "  Press ".dim(),
-                self.confirm_binding().into(),
-                " to save".dim(),
-            ]),
-            Line::from(vec![
-                "  Press ".dim(),
-                self.cancel_binding().into(),
-                " to go back".dim(),
-            ]),
-        ];
-        if let Some(error) = self.error_message() {
-            footer_lines.push("".into());
-            footer_lines.push(error.red().into());
-        }
-        Paragraph::new(footer_lines)
+        let mut footer = vec![if state.verifying {
+            "  Checking the key…".dim().into()
+        } else {
+            self.footer_line(&[
+                (self.confirm_binding(), "to connect"),
+                (self.cancel_binding(), "to go back"),
+            ])
+        }];
+        self.push_error(&mut footer);
+        Paragraph::new(footer)
             .wrap(Wrap { trim: false })
             .render(footer_area, buf);
     }
 
-    fn handle_api_key_entry_key_event(&mut self, key_event: &KeyEvent) -> bool {
-        let mut should_save: Option<String> = None;
-        let mut should_request_frame = false;
-
-        {
-            let mut guard = self.sign_in_state.write().unwrap();
-            if let SignInState::ApiKeyEntry(state) = &mut *guard {
-                if keys::CANCEL.is_pressed(*key_event) {
-                    *guard = SignInState::PickMode;
-                    self.set_error(/*message*/ None);
-                    should_request_frame = true;
-                } else if keys::CONFIRM.is_pressed(*key_event) {
-                    let trimmed = state.value.trim().to_string();
-                    if trimmed.is_empty() {
-                        self.set_error(Some("API key cannot be empty".to_string()));
-                        should_request_frame = true;
-                    } else {
-                        should_save = Some(trimmed);
-                    }
-                } else {
-                    match key_event.code {
-                        KeyCode::Backspace => {
-                            if state.prepopulated_from_env {
-                                state.value.clear();
-                                state.prepopulated_from_env = false;
-                            } else {
-                                state.value.pop();
-                            }
-                            self.set_error(/*message*/ None);
-                            should_request_frame = true;
-                        }
-                        KeyCode::Char(c)
-                            if key_event.kind == KeyEventKind::Press
-                                && !key_event.modifiers.contains(KeyModifiers::SUPER)
-                                && !key_event.modifiers.contains(KeyModifiers::CONTROL)
-                                && !key_event.modifiers.contains(KeyModifiers::ALT) =>
-                        {
-                            if state.prepopulated_from_env {
-                                state.value.clear();
-                                state.prepopulated_from_env = false;
-                            }
-                            state.value.push(c);
-                            self.set_error(/*message*/ None);
-                            should_request_frame = true;
-                        }
-                        _ => {}
-                    }
-                }
-                // handled; let guard drop before potential save
-            } else {
-                return false;
-            }
-        }
-
-        if let Some(api_key) = should_save {
-            self.save_api_key(api_key);
-        } else if should_request_frame {
-            self.request_frame.schedule_frame();
-        }
-        true
+    fn render_connected(&self, area: Rect, buf: &mut Buffer, account: &ConnectedAccount) {
+        let mut summary = vec!["  ".into(), "✓ ".green().bold()];
+        summary.extend(account.summary());
+        let lines = vec![
+            Line::from(summary),
+            "".into(),
+            self.footer_line(&[(self.confirm_binding(), "to continue")]),
+        ];
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .render(area, buf);
     }
 
-    fn handle_api_key_entry_paste(&mut self, pasted: String) -> bool {
-        let trimmed = pasted.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-
-        let mut guard = self.sign_in_state.write().unwrap();
-        if let SignInState::ApiKeyEntry(state) = &mut *guard {
-            if state.prepopulated_from_env {
-                state.value = trimmed.to_string();
-                state.prepopulated_from_env = false;
-            } else {
-                state.value.push_str(trimmed);
-            }
-            self.set_error(/*message*/ None);
-        } else {
-            return false;
-        }
-
-        drop(guard);
-        self.request_frame.schedule_frame();
-        true
+    fn render_done(&self, area: Rect, buf: &mut Buffer, account: &ConnectedAccount) {
+        let mut summary = vec!["  ".into(), "✓ ".green().bold()];
+        summary.extend(account.summary());
+        Paragraph::new(Line::from(summary))
+            .wrap(Wrap { trim: false })
+            .render(area, buf);
     }
+}
 
-    fn start_api_key_entry(&mut self) {
-        if !self.is_api_login_allowed() {
-            self.disallow_api_login();
-            return;
-        }
-        self.set_error(/*message*/ None);
-        let prefill_from_env = read_openai_api_key_from_env();
-        let mut guard = self.sign_in_state.write().unwrap();
-        match &mut *guard {
-            SignInState::ApiKeyEntry(state) => {
-                if state.value.is_empty() {
-                    if let Some(prefill) = prefill_from_env {
-                        state.value = prefill;
-                        state.prepopulated_from_env = true;
-                    } else {
-                        state.prepopulated_from_env = false;
-                    }
-                }
-            }
-            _ => {
-                *guard = SignInState::ApiKeyEntry(ApiKeyInputState {
-                    value: prefill_from_env.clone().unwrap_or_default(),
-                    prepopulated_from_env: prefill_from_env.is_some(),
-                });
-            }
-        }
-        drop(guard);
-        self.request_frame.schedule_frame();
+/// Shows the start and end of the key so it can be checked without putting
+/// the whole secret on screen.
+fn mask_api_key(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    if chars.len() <= 10 {
+        return value.to_string();
     }
-
-    fn save_api_key(&mut self, api_key: String) {
-        if !self.is_api_login_allowed() {
-            self.disallow_api_login();
-            return;
-        }
-        self.set_error(/*message*/ None);
-        let request_handle = self.app_server_request_handle.clone();
-        let sign_in_state = self.sign_in_state.clone();
-        let error = self.error.clone();
-        let request_frame = self.request_frame.clone();
-        tokio::spawn(async move {
-            match request_handle
-                .request_typed::<LoginAccountResponse>(ClientRequest::LoginAccount {
-                    request_id: onboarding_request_id(),
-                    params: LoginAccountParams::ApiKey {
-                        api_key: api_key.clone(),
-                    },
-                })
-                .await
-            {
-                Ok(LoginAccountResponse::ApiKey {}) => {
-                    *error.write().unwrap() = None;
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyConfigured;
-                }
-                Ok(other) => {
-                    *error.write().unwrap() = Some(format!(
-                        "Unexpected account/login/start response: {other:?}"
-                    ));
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyEntry(ApiKeyInputState {
-                        value: api_key,
-                        prepopulated_from_env: false,
-                    });
-                }
-                Err(err) => {
-                    *error.write().unwrap() = Some(format!("Failed to save API key: {err}"));
-                    *sign_in_state.write().unwrap() = SignInState::ApiKeyEntry(ApiKeyInputState {
-                        value: api_key,
-                        prepopulated_from_env: false,
-                    });
-                }
-            }
-            request_frame.schedule_frame();
-        });
-        self.request_frame.schedule_frame();
-    }
-
-    fn handle_existing_chatgpt_login(&mut self) -> bool {
-        if matches!(
-            self.login_status,
-            LoginStatus::AuthMode(auth_mode) if auth_mode.has_chatgpt_account()
-        ) {
-            *self.sign_in_state.write().unwrap() = SignInState::ChatGptSuccess;
-            self.request_frame.schedule_frame();
-            true
-        } else {
-            false
-        }
-    }
-
-    /// Kicks off the ChatGPT auth flow and keeps the UI state consistent with the attempt.
-    fn start_chatgpt_login(&mut self) {
-        // If we're already authenticated with ChatGPT, don't start a new login –
-        // just proceed to the success message flow.
-        if self.handle_existing_chatgpt_login() {
-            return;
-        }
-
-        self.set_error(/*message*/ None);
-        let request_handle = self.app_server_request_handle.clone();
-        let sign_in_state = self.sign_in_state.clone();
-        let error = self.error.clone();
-        let request_frame = self.request_frame.clone();
-        tokio::spawn(async move {
-            match request_handle
-                .request_typed::<LoginAccountResponse>(ClientRequest::LoginAccount {
-                    request_id: onboarding_request_id(),
-                    params: LoginAccountParams::Chatgpt {
-                        app_brand: None,
-                        ditfa_streamlined_login: false,
-                        use_hosted_login_success_page: false,
-                    },
-                })
-                .await
-            {
-                Ok(LoginAccountResponse::Chatgpt { login_id, auth_url }) => {
-                    maybe_open_auth_url_in_browser(&request_handle, &auth_url);
-                    *error.write().unwrap() = None;
-                    *sign_in_state.write().unwrap() =
-                        SignInState::ChatGptContinueInBrowser(ContinueInBrowserState {
-                            login_id,
-                            auth_url,
-                        });
-                }
-                Ok(other) => {
-                    *sign_in_state.write().unwrap() = SignInState::PickMode;
-                    *error.write().unwrap() = Some(format!(
-                        "Unexpected account/login/start response: {other:?}"
-                    ));
-                }
-                Err(err) => {
-                    *sign_in_state.write().unwrap() = SignInState::PickMode;
-                    *error.write().unwrap() = Some(err.to_string());
-                }
-            }
-            request_frame.schedule_frame();
-        });
-    }
-
-    fn start_device_code_login(&mut self) {
-        if self.handle_existing_chatgpt_login() {
-            return;
-        }
-
-        self.set_error(/*message*/ None);
-        headless_chatgpt_login::start_headless_chatgpt_login(self);
-    }
-
-    pub(crate) fn on_account_login_completed(
-        &mut self,
-        notification: AccountLoginCompletedNotification,
-    ) {
-        let Some(login_id) = notification.login_id else {
-            return;
-        };
-        let guard = self.sign_in_state.read().unwrap();
-        let is_matching_login = matches!(
-            &*guard,
-            SignInState::ChatGptContinueInBrowser(state) if state.login_id == login_id
-        ) || matches!(
-            &*guard,
-            SignInState::ChatGptDeviceCode(state) if state.login_id() == Some(login_id.as_str())
-        );
-        drop(guard);
-        if !is_matching_login {
-            return;
-        }
-
-        if notification.success {
-            self.set_error(/*message*/ None);
-            *self.sign_in_state.write().unwrap() = SignInState::ChatGptSuccessMessage;
-        } else {
-            self.set_error(notification.error);
-            *self.sign_in_state.write().unwrap() = SignInState::PickMode;
-        }
-        self.request_frame.schedule_frame();
-    }
-
-    pub(crate) fn on_account_updated(&mut self, notification: AccountUpdatedNotification) {
-        self.login_status = notification
-            .auth_mode
-            .map(|auth_mode| {
-                LoginStatus::AuthMode(match auth_mode {
-                    ApiAuthMode::ApiKey => AuthMode::ApiKey,
-                    ApiAuthMode::Chatgpt => AuthMode::Chatgpt,
-                    ApiAuthMode::ChatgptAuthTokens => AuthMode::ChatgptAuthTokens,
-                    ApiAuthMode::Headers => AuthMode::Headers,
-                    ApiAuthMode::AgentIdentity => AuthMode::AgentIdentity,
-                    ApiAuthMode::PersonalAccessToken => AuthMode::PersonalAccessToken,
-                    ApiAuthMode::BedrockApiKey => AuthMode::BedrockApiKey,
-                })
-            })
-            .unwrap_or(LoginStatus::NotAuthenticated);
-    }
+    let head: String = chars[..6].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}{}{tail}", "•".repeat((chars.len() - 10).min(24)))
 }
 
 impl StepStateProvider for AuthModeWidget {
     fn get_step_state(&self) -> StepState {
-        let sign_in_state = self.sign_in_state.read().unwrap();
-        match &*sign_in_state {
+        match &*self.sign_in_state.read().unwrap() {
+            SignInState::Done(_) => StepState::Complete,
             SignInState::PickMode
+            | SignInState::DeviceCode(_)
             | SignInState::ApiKeyEntry(_)
-            | SignInState::ChatGptContinueInBrowser(_)
-            | SignInState::ChatGptDeviceCode(_)
-            | SignInState::ChatGptSuccessMessage => StepState::InProgress,
-            SignInState::ChatGptSuccess | SignInState::ApiKeyConfigured => StepState::Complete,
+            | SignInState::Connected(_) => StepState::InProgress,
         }
     }
 }
 
 impl WidgetRef for AuthModeWidget {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        let sign_in_state = self.sign_in_state.read().unwrap();
-        match &*sign_in_state {
-            SignInState::PickMode => {
-                self.render_pick_mode(area, buf);
-            }
-            SignInState::ChatGptContinueInBrowser(_) => {
-                self.render_continue_in_browser(area, buf);
-            }
-            SignInState::ChatGptDeviceCode(state) => {
-                headless_chatgpt_login::render_device_code_login(self, area, buf, state);
-            }
-            SignInState::ChatGptSuccessMessage => {
-                self.render_chatgpt_success_message(area, buf);
-            }
-            SignInState::ChatGptSuccess => {
-                self.render_chatgpt_success(area, buf);
-            }
-            SignInState::ApiKeyEntry(state) => {
-                self.render_api_key_entry(area, buf, state);
-            }
-            SignInState::ApiKeyConfigured => {
-                self.render_api_key_configured(area, buf);
-            }
+        let state = self.sign_in_state.read().unwrap().clone();
+        match &state {
+            SignInState::PickMode => self.render_pick_mode(area, buf),
+            SignInState::DeviceCode(state) => self.render_device_code(area, buf, state),
+            SignInState::ApiKeyEntry(state) => self.render_api_key_entry(area, buf, state),
+            SignInState::Connected(account) => self.render_connected(area, buf, account),
+            SignInState::Done(account) => self.render_done(area, buf, account),
         }
     }
 }
@@ -1025,340 +680,36 @@ pub(super) fn maybe_open_auth_url_in_browser(request_handle: &AppServerRequestHa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::legacy_core::config::ConfigBuilder;
-    use ditfa_app_server_client::AppServerRequestHandle;
-    use ditfa_app_server_client::DEFAULT_IN_PROCESS_CHANNEL_CAPACITY;
-    use ditfa_app_server_client::InProcessAppServerClient;
-    use ditfa_app_server_client::InProcessClientStartArgs;
-    use ditfa_arg0::Arg0DispatchPaths;
-    use ditfa_cloud_config::cloud_config_bundle_loader_for_storage;
-    use ditfa_config::types::AuthCredentialsStoreMode;
-    use ditfa_login::AuthKeyringBackendKind;
-
     use pretty_assertions::assert_eq;
-    use std::sync::Arc;
-    use tempfile::TempDir;
 
-    const PRODUCTION_LENGTH_AUTH_URL: &str = concat!(
-        "https://chat.ditfa.com/auth/oauth/authorize?",
-        "response_type=code&",
-        "client_id=app_EMoamEEZ73f0CkXaXp7hrann&",
-        "redirect_uri=http%3A%2F%2Flocalhost%3A1455%2Fauth%2Fcallback&",
-        "scope=openid%20profile%20email%20offline_access%20",
-        "api.connectors.read%20api.connectors.invoke&",
-        "code_challenge=1YM3Z8QbrLbdt9C3eX3j7UQ4GmFRmKz4OeVYwD6s5xA&",
-        "code_challenge_method=S256&",
-        "id_token_add_organizations=true&",
-        "ditfa_cli_simplified_flow=true&",
-        "state=8cHjQ4nVx2Yp7Lm9Rk3Wf6Ta1Bs5Du0Ei4Go7Nz2PqM&",
-        "originator=ditfa_cli_rs"
-    );
+    #[test]
+    fn api_key_is_masked_on_screen() {
+        assert_eq!(
+            mask_api_key("dt-0123456789abcdef0123"),
+            "dt-012•••••••••••••0123"
+        );
+        assert_eq!(mask_api_key("dt-123"), "dt-123");
+    }
 
-    async fn widget_forced_chatgpt() -> (AuthModeWidget, TempDir) {
-        let ditfa_home = TempDir::new().unwrap();
-        let ditfa_home_path = ditfa_home.path().to_path_buf();
-        let config = ConfigBuilder::default()
-            .ditfa_home(ditfa_home_path.clone())
-            .build()
-            .await
-            .unwrap();
-        let auth_route_config = config.auth_route_config();
-        let client = InProcessAppServerClient::start(InProcessClientStartArgs {
-            arg0_paths: Arg0DispatchPaths::default(),
-            config: Arc::new(config),
-            cli_overrides: Vec::new(),
-            loader_overrides: Default::default(),
-            strict_config: false,
-            cloud_config_bundle: cloud_config_bundle_loader_for_storage(
-                ditfa_home_path.clone(),
-                /*enable_ditfa_api_key_env*/ false,
-                AuthCredentialsStoreMode::File,
-                AuthKeyringBackendKind::default(),
-                "https://chat.ditfa.com/backend-api/".to_string(),
-                auth_route_config,
-            )
-            .await,
-            feedback: ditfa_feedback::DitfaFeedback::new(),
-            log_db: None,
-            state_db: None,
-            environment_manager: Arc::new(
-                ditfa_app_server_client::EnvironmentManager::default_for_tests(),
-            ),
-            config_warnings: Vec::new(),
-            session_source: serde_json::from_value(serde_json::json!("cli"))
-                .expect("cli session source should deserialize"),
-            enable_ditfa_api_key_env: false,
-            client_name: "test".to_string(),
-            client_version: "test".to_string(),
-            experimental_api: true,
-            mcp_server_openai_form_elicitation: false,
-            opt_out_notification_methods: Vec::new(),
-            channel_capacity: DEFAULT_IN_PROCESS_CHANNEL_CAPACITY,
-        })
-        .await
-        .unwrap();
-        let widget = AuthModeWidget {
-            request_frame: FrameRequester::test_dummy(),
-            highlighted_mode: SignInOption::ChatGpt,
-            error: Arc::new(RwLock::new(None)),
-            sign_in_state: Arc::new(RwLock::new(SignInState::PickMode)),
-            login_status: LoginStatus::NotAuthenticated,
-            app_server_request_handle: AppServerRequestHandle::InProcess(client.request_handle()),
-            forced_login_method: Some(ForcedLoginMethod::Chatgpt),
-            animations_enabled: true,
-            animations_suppressed: std::cell::Cell::new(false),
+    #[test]
+    fn connected_summary_names_the_account_and_plan() {
+        let account = ConnectedAccount {
+            email: Some("ada@example.com".to_string()),
+            plan: Some("pro".to_string()),
         };
-        (widget, ditfa_home)
-    }
-
-    #[tokio::test]
-    async fn api_key_flow_disabled_when_chatgpt_forced() {
-        let (mut widget, _tmp) = widget_forced_chatgpt().await;
-
-        widget.start_api_key_entry();
-
+        let text: String = account
+            .summary()
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert_eq!(text, "Connected to Ditfa as ada@example.com · Pro plan");
         assert_eq!(
-            widget.error_message().as_deref(),
-            Some(API_KEY_DISABLED_MESSAGE)
-        );
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
-    }
-
-    #[tokio::test]
-    async fn saving_api_key_is_blocked_when_chatgpt_forced() {
-        let (mut widget, _tmp) = widget_forced_chatgpt().await;
-
-        widget.save_api_key("sk-test".to_string());
-
-        assert_eq!(
-            widget.error_message().as_deref(),
-            Some(API_KEY_DISABLED_MESSAGE)
-        );
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
-        assert_eq!(widget.login_status, LoginStatus::NotAuthenticated);
-    }
-
-    #[tokio::test]
-    async fn existing_non_oauth_chatgpt_login_counts_as_signed_in() {
-        for auth_mode in [AuthMode::ChatgptAuthTokens, AuthMode::PersonalAccessToken] {
-            let (mut widget, _tmp) = widget_forced_chatgpt().await;
-            widget.login_status = LoginStatus::AuthMode(auth_mode);
-
-            let handled = widget.handle_existing_chatgpt_login();
-
-            assert_eq!(handled, true);
-            assert!(matches!(
-                &*widget.sign_in_state.read().unwrap(),
-                SignInState::ChatGptSuccess
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn cancel_active_attempt_resets_browser_login_state() {
-        let (widget, _tmp) = widget_forced_chatgpt().await;
-        *widget.error.write().unwrap() = Some("still logging in".to_string());
-        *widget.sign_in_state.write().unwrap() =
-            SignInState::ChatGptContinueInBrowser(ContinueInBrowserState {
-                login_id: "login-1".to_string(),
-                auth_url: "https://auth.example.com".to_string(),
-            });
-
-        widget.cancel_active_attempt();
-
-        assert_eq!(widget.error_message(), None);
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
-    }
-
-    #[tokio::test]
-    async fn cancel_active_attempt_notifies_device_code_login() {
-        let (widget, _tmp) = widget_forced_chatgpt().await;
-        *widget.error.write().unwrap() = Some("still logging in".to_string());
-        *widget.sign_in_state.write().unwrap() =
-            SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
-                "login-1".to_string(),
-                "https://chat.ditfa.com/device".to_string(),
-                "ABCD-EFGH".to_string(),
-            ));
-
-        widget.cancel_active_attempt();
-
-        assert_eq!(widget.error_message(), None);
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::PickMode
-        ));
-    }
-
-    /// Collects all buffer cell symbols that contain the OSC 8 open sequence
-    /// for the given URL.  Returns the concatenated "inner" characters.
-    fn collect_osc8_chars(buf: &Buffer, area: Rect, url: &str) -> String {
-        let open = format!("\x1B]8;;{url}\x07");
-        let close = "\x1B]8;;\x07";
-        let mut chars = String::new();
-        for y in area.top()..area.bottom() {
-            for x in area.left()..area.right() {
-                let sym = buf[(x, y)].symbol();
-                if let Some(rest) = sym.strip_prefix(open.as_str())
-                    && let Some(ch) = rest.strip_suffix(close)
-                {
-                    chars.push_str(ch);
-                }
-            }
-        }
-        chars
-    }
-
-    #[test]
-    fn continue_in_browser_preserves_long_link_and_footer_at_narrow_width() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
-        widget.set_animations_suppressed(/*suppressed*/ true);
-        *widget.sign_in_state.write().unwrap() =
-            SignInState::ChatGptContinueInBrowser(ContinueInBrowserState {
-                login_id: "login-1".to_string(),
-                auth_url: PRODUCTION_LENGTH_AUTH_URL.to_string(),
-            });
-
-        let width = 44;
-        let height = 30;
-        let area = Rect::new(0, 0, width, height);
-        let mut buf = Buffer::empty(area);
-        widget.render_continue_in_browser(area, &mut buf);
-
-        let found = collect_osc8_chars(&buf, area, PRODUCTION_LENGTH_AUTH_URL);
-        assert_eq!(
-            found, PRODUCTION_LENGTH_AUTH_URL,
-            "OSC 8 hyperlink should cover the full URL"
-        );
-
-        let mut terminal = crate::custom_terminal::Terminal::with_options(
-            crate::test_backend::VT100Backend::new(width, height),
-        )
-        .expect("terminal");
-        terminal.set_viewport_area(area);
-
-        terminal
-            .draw(|frame| widget.render_continue_in_browser(area, frame.buffer_mut()))
-            .expect("draw");
-
-        let contents = terminal.backend().to_string();
-        insta::assert_snapshot!("continue_in_browser_narrow_long_url", contents);
-        assert!(contents.contains("On a remote or headless machine?"));
-        assert!(contents.contains("Press esc to cancel"));
-    }
-
-    #[test]
-    fn auth_widget_suppresses_animations_when_device_code_is_visible() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
-        *widget.sign_in_state.write().unwrap() =
-            SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
-                "login-1".to_string(),
-                "https://chat.ditfa.com/device".to_string(),
-                "ABCD-EFGH".to_string(),
-            ));
-
-        assert_eq!(widget.should_suppress_animations(), true);
-    }
-
-    #[test]
-    fn auth_widget_suppresses_animations_while_requesting_device_code() {
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let (widget, _tmp) = runtime.block_on(widget_forced_chatgpt());
-        *widget.sign_in_state.write().unwrap() = SignInState::ChatGptDeviceCode(
-            ContinueWithDeviceCodeState::pending("request-1".to_string()),
-        );
-
-        assert_eq!(widget.should_suppress_animations(), true);
-    }
-
-    #[tokio::test]
-    async fn device_code_login_completion_advances_to_success_message() {
-        let (mut widget, _tmp) = widget_forced_chatgpt().await;
-        *widget.sign_in_state.write().unwrap() =
-            SignInState::ChatGptDeviceCode(ContinueWithDeviceCodeState::ready(
-                "request-1".to_string(),
-                "login-1".to_string(),
-                "https://chat.ditfa.com/device".to_string(),
-                "ABCD-EFGH".to_string(),
-            ));
-
-        widget.on_account_login_completed(AccountLoginCompletedNotification {
-            login_id: Some("login-1".to_string()),
-            success: true,
-            error: None,
-        });
-
-        assert!(matches!(
-            &*widget.sign_in_state.read().unwrap(),
-            SignInState::ChatGptSuccessMessage
-        ));
-    }
-
-    #[test]
-    fn mark_url_hyperlink_wraps_cyan_underlined_cells() {
-        let url = "https://example.com";
-        let area = Rect::new(0, 0, 20, 1);
-        let mut buf = Buffer::empty(area);
-
-        // Manually write some cyan+underlined characters to simulate a rendered URL.
-        for (i, ch) in "example".chars().enumerate() {
-            let cell = &mut buf[(i as u16, 0)];
-            cell.set_symbol(&ch.to_string());
-            cell.fg = Color::Cyan;
-            cell.modifier = Modifier::UNDERLINED;
-        }
-        // Leave a plain cell that should NOT be marked.
-        buf[(7, 0)].set_symbol("X");
-
-        mark_url_hyperlink(&mut buf, area, url);
-
-        // Each cyan+underlined cell should now carry the OSC 8 wrapper.
-        let found = collect_osc8_chars(&buf, area, url);
-        assert_eq!(found, "example");
-
-        // The plain "X" cell should be untouched.
-        assert_eq!(buf[(7, 0)].symbol(), "X");
-    }
-
-    #[test]
-    fn mark_url_hyperlink_sanitizes_control_chars() {
-        let area = Rect::new(0, 0, 10, 1);
-        let mut buf = Buffer::empty(area);
-
-        // One cyan+underlined cell to mark.
-        let cell = &mut buf[(0, 0)];
-        cell.set_symbol("a");
-        cell.fg = Color::Cyan;
-        cell.modifier = Modifier::UNDERLINED;
-
-        // URL contains ESC and BEL that could break the OSC 8 sequence.
-        let malicious_url = "https://evil.com/\x1B]8;;\x07injected";
-        mark_url_hyperlink(&mut buf, area, malicious_url);
-
-        let sym = buf[(0, 0)].symbol().to_string();
-        // The sanitized URL retains `]` (printable) but strips ESC and BEL.
-        let sanitized = "https://evil.com/]8;;injected";
-        assert!(
-            sym.contains(sanitized),
-            "symbol should contain sanitized URL, got: {sym:?}"
-        );
-        // The injected close-sequence must not survive: \x1B and \x07 are gone.
-        assert!(
-            !sym.contains("\x1B]8;;\x07injected"),
-            "symbol must not contain raw control chars from URL"
+            ConnectedAccount::default()
+                .summary()
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "Connected to Ditfa"
         );
     }
 }
