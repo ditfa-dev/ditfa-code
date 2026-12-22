@@ -961,13 +961,13 @@ mod tests {
     #[test]
     fn canonicalize_git_remote_url_normalizes_github_variants() {
         for remote in [
-            "git@github.com:OpenAI/Ditfa.git",
+            "git@github.com:Ditfa-Dev/Ditfa-Code-CLI.git",
             "ssh://git@github.com/ditfa-dev/ditfa-code-cli.git",
-            "ssh://git@github.com:22/OpenAI/Ditfa.git",
+            "ssh://git@github.com:22/Ditfa-Dev/Ditfa-Code-CLI.git",
             "https://github.com/ditfa-dev/ditfa-code-cli.git",
-            "https://github.com:443/openai/ditfa.git",
+            "https://github.com:443/ditfa-dev/ditfa-code-cli.git",
             "https://token@github.com/ditfa-dev/ditfa-code-cli/",
-            "github.com/OpenAI/Ditfa.git",
+            "github.com/Ditfa-Dev/Ditfa-Code-CLI.git",
         ] {
             assert_eq!(
                 canonicalize_git_remote_url(remote),
