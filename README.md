@@ -1,25 +1,25 @@
-# Ditfa CLI
+# Ditfa Code CLI
 
-**Ditfa CLI** is an AI coding agent for your terminal. It reads your code, edits files,
+**Ditfa Code CLI** is an AI coding agent for your terminal. It reads your code, edits files,
 runs commands in a sandbox, and asks before it does anything risky — with the model of
 your choice: Ditfa, OpenAI, Anthropic Claude, Google Gemini, OpenRouter, DeepSeek, or a
 local model through Ollama, LM Studio, or vLLM.
 
-[![CI](https://github.com/ditfa-dev/ditfa-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/ditfa-dev/ditfa-cli/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ditfa-dev/ditfa-cli)](https://github.com/ditfa-dev/ditfa-cli/releases/latest)
+[![CI](https://github.com/ditfa-dev/ditfa-code-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/ditfa-dev/ditfa-code-cli/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ditfa-dev/ditfa-code-cli)](https://github.com/ditfa-dev/ditfa-code-cli/releases/latest)
 
 ## Install
 
 **macOS and Linux**
 
 ```shell
-curl -fsSL https://github.com/ditfa-dev/ditfa-cli/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.sh | sh
 ```
 
 **Windows (PowerShell)**
 
 ```powershell
-irm https://github.com/ditfa-dev/ditfa-cli/releases/latest/download/install.ps1 | iex
+irm https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.ps1 | iex
 ```
 
 **npm**
@@ -28,7 +28,7 @@ irm https://github.com/ditfa-dev/ditfa-cli/releases/latest/download/install.ps1 
 npm install -g ditfa
 ```
 
-Prefer a manual download? Every [release](https://github.com/ditfa-dev/ditfa-cli/releases/latest)
+Prefer a manual download? Every [release](https://github.com/ditfa-dev/ditfa-code-cli/releases/latest)
 has archives for macOS (Apple Silicon and Intel), Linux (x64 and arm64) and Windows
 (x64 and arm64), plus a `SHA256SUMS` file. The installers verify the checksum before
 installing.
@@ -116,7 +116,7 @@ Requires Rust (the toolchain in `ditfa-rs/rust-toolchain.toml` is installed
 automatically by rustup).
 
 ```shell
-git clone https://github.com/ditfa-dev/ditfa-cli.git
+git clone https://github.com/ditfa-dev/ditfa-code-cli.git
 cd ditfa-cli/ditfa-rs
 cargo build --release --bin ditfa
 ./target/release/ditfa --version
@@ -143,5 +143,5 @@ scripts, and publishes to npm when the `NPM_TOKEN` secret is configured.
 
 ## License
 
-Apache-2.0. Ditfa CLI is a derivative of an Apache-2.0 project by OpenAI; see [LICENSE](./LICENSE) and
+Apache-2.0. Ditfa Code CLI is a derivative of an Apache-2.0 project by OpenAI; see [LICENSE](./LICENSE) and
 [NOTICE](./NOTICE).

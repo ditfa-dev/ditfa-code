@@ -13,13 +13,13 @@
 macOS and Linux:
 
 ```bash
-curl -fsSL https://github.com/ditfa-dev/ditfa-cli/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.sh | sh
 ```
 
 Windows (PowerShell):
 
 ```powershell
-irm https://github.com/ditfa-dev/ditfa-cli/releases/latest/download/install.ps1 | iex
+irm https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.ps1 | iex
 ```
 
 Both scripts verify the archive against `SHA256SUMS` before installing. Set
@@ -27,7 +27,7 @@ Both scripts verify the archive against `SHA256SUMS` before installing. Set
 folder. With Node.js you can also run `npm install -g ditfa`.
 
 Archives for every platform are on the
-[releases page](https://github.com/ditfa-dev/ditfa-cli/releases/latest).
+[releases page](https://github.com/ditfa-dev/ditfa-code-cli/releases/latest).
 
 For VS Code, install the **Ditfa Code** extension:
 
@@ -39,7 +39,7 @@ code --install-extension ditfa.ditfa-code
 
 ```bash
 # Clone the repository and navigate to the root of the Cargo workspace.
-git clone https://github.com/ditfa-dev/ditfa-cli.git
+git clone https://github.com/ditfa-dev/ditfa-code-cli.git
 cd ditfa-cli/ditfa-rs
 
 # Install the Rust toolchain, if necessary.

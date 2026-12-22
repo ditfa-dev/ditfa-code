@@ -30,7 +30,7 @@ pub const DITFA_API_KEY_PREFIX: &str = "dt-";
 /// (for example a staging server).
 pub const DITFA_API_ORIGIN_ENV_VAR: &str = "DITFA_API_ORIGIN";
 
-const CLIENT_NAME: &str = "Ditfa CLI";
+const CLIENT_NAME: &str = "Ditfa Code CLI";
 /// The server keeps a pending sign-in for five minutes.
 const DEFAULT_EXPIRES_IN: u64 = 300;
 const DEFAULT_INTERVAL: u64 = 5;
@@ -77,7 +77,9 @@ pub enum DitfaAccountError {
     MalformedKey,
     #[error("This API key is not valid or has been revoked.")]
     InvalidKey,
-    #[error("Ditfa CLI needs a Plus, Pro or Premium plan. Upgrade at {DITFA_WEB_URL}/pricing.")]
+    #[error(
+        "Ditfa Code CLI needs a Plus, Pro or Premium plan. Upgrade at {DITFA_WEB_URL}/pricing."
+    )]
     PlanRequired,
     #[error("This Ditfa account is disabled.")]
     AccountDisabled,
