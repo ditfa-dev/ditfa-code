@@ -35,17 +35,22 @@ installing.
 
 ## Quick start
 
-1. Create an API key at [chat.ditfa.com/api-keys](https://chat.ditfa.com/api-keys).
-2. Run Ditfa in your project:
+Run Ditfa in your project and sign in with your Ditfa account (Plus, Pro or Premium):
 
 ```shell
-export DITFA_API_KEY=dt-...
 cd my-project
 ditfa
 ```
 
-With a Ditfa key set, no configuration is needed: Ditfa picks the best model your plan
-includes. Run a one-off task without the interactive UI:
+The first run offers two ways to connect:
+
+- **Sign in with Ditfa**: confirm a one-time code in the browser. The CLI gets its own
+  API key on your subscription (`ditfa login` does the same from the shell).
+- **Use an API key**: paste a key from [chat.ditfa.com/api-keys](https://chat.ditfa.com/api-keys),
+  or set `DITFA_API_KEY=dt-...` (CI, scripts).
+
+Ditfa then uses your plan's default model; `/model` lists every model your plan includes.
+Run a one-off task without the interactive UI:
 
 ```shell
 ditfa exec "add unit tests for the parser and make them pass"
@@ -56,7 +61,7 @@ ditfa exec "add unit tests for the parser and make them pass"
 ```shell
 # OpenAI
 export OPENAI_API_KEY=sk-...
-ditfa -m gpt-5.5
+ditfa -c model_provider=openai -m gpt-5.5
 
 # Anthropic, Gemini, OpenRouter, DeepSeek
 ditfa -c model_provider=anthropic -m claude-sonnet-4-5
@@ -92,13 +97,13 @@ translation layer works.
   follows.
 - **Scriptable** — `ditfa exec` with JSON output and `--output-schema` for CI and
   automations.
-- **VS Code** — the extension in [`ditfa-vscode/`](./ditfa-vscode) drives the same agent.
+- **VS Code** — [Ditfa Code](https://github.com/ditfa-dev/ditfa-code-extension), the extension for VS Code, Cursor, and Windsurf, drives the same agent.
 
 ## Configuration
 
 | Variable              | Purpose                                              |
 | --------------------- | ---------------------------------------------------- |
-| `DITFA_API_KEY`       | Ditfa API key; makes Ditfa the default provider      |
+| `DITFA_API_KEY`       | Ditfa API key (overrides the key saved by sign-in)   |
 | `DITFA_HOME`          | Config and session directory (default `~/.ditfa`)    |
 | `OPENAI_API_KEY`      | OpenAI                                               |
 | `ANTHROPIC_API_KEY`   | Anthropic                                            |
@@ -130,7 +135,6 @@ On a laptop, `cargo build -j 2` keeps the machine responsive while it compiles.
 | --------------------------------- | ------------------------------------------------------ |
 | [`ditfa-rs/`](./ditfa-rs)         | Rust workspace: agent core, TUI, sandboxing, providers |
 | [`ditfa-cli/`](./ditfa-cli)       | npm launcher for the native binary                     |
-| [`ditfa-vscode/`](./ditfa-vscode) | VS Code extension                                      |
 | [`sdk/`](./sdk)                   | TypeScript and Python SDKs                             |
 | [`docs/`](./docs)                 | User documentation                                     |
 | [`scripts/install/`](./scripts/install) | Install scripts published with each release      |

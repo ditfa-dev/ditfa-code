@@ -56,14 +56,8 @@ just test -p ditfa-tui       # tests for one crate (fastest)
 just test                    # full sweep via nextest
 ```
 
-For the VS Code extension:
-
-```bash
-cd ditfa-vscode
-pnpm install
-pnpm run typecheck
-pnpm test
-```
+The VS Code extension lives in its own repository,
+[ditfa-dev/ditfa-code-extension](https://github.com/ditfa-dev/ditfa-code-extension).
 
 CI failures that could have been caught locally slow the process down for
 everyone, so run the relevant checks before pushing.
@@ -97,6 +91,6 @@ Found a vulnerability? Please follow the process in
 
 ### Attribution
 
-Ditfa Code is derived from [openai/codex](https://github.com/openai/codex),
+Ditfa Code CLI is derived from an Apache-2.0 project by OpenAI,
 licensed under Apache-2.0. Contributions here are made under the same license.
 See [LICENSE](../LICENSE) and [NOTICE](../NOTICE).

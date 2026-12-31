@@ -149,24 +149,3 @@ jobs:
           set -e
           echo "$out"
           [ "$code" -ne 0 ] && echo "$out" | grep -q "Reinstall Ditfa"
-
-  extension:
-    name: VS Code extension
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: ditfa-vscode
-    steps:
-      - uses: actions/checkout@v4
-      # The pnpm version comes from `packageManager` in the root package.json.
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: ditfa-vscode/pnpm-lock.yaml
-      - run: pnpm install --ignore-workspace --frozen-lockfile
-      - run: pnpm run typecheck
-      - run: pnpm test
-      - run: node esbuild.mjs --production

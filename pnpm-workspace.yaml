@@ -1,6 +1,5 @@
 packages:
   - ditfa-cli
-  - ditfa-vscode
   - ditfa-rs/responses-api-proxy/npm
   - sdk/typescript
 
