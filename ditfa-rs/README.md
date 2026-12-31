@@ -1,3 +1,3 @@
 # Ditfa Code CLI
 
-[**Ditfa Code CLI Documentation**](https://github.com/ditfa-dev/ditfa-code-cli#readme)
+[**Ditfa Code CLI Documentation**](https://github.com/ditfa-dev/ditfa-code#readme)

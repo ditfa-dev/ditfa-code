@@ -1,7 +1,7 @@
 #!/bin/sh
 # Ditfa Code CLI installer for macOS and Linux.
 #
-#   curl -fsSL https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/ditfa-dev/ditfa-code/releases/latest/download/install.sh | sh
 #
 # Environment:
 #   DITFA_VERSION      release to install, e.g. 0.2.0 (default: latest)
@@ -9,7 +9,7 @@
 
 set -eu
 
-REPO="ditfa-dev/ditfa-code-cli"
+REPO="ditfa-dev/ditfa-code"
 VERSION="${DITFA_VERSION:-latest}"
 INSTALL_DIR="${DITFA_INSTALL_DIR:-$HOME/.local/bin}"
 

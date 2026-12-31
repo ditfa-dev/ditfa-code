@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-label="Ditfa Code. Your terminal. Your AI." font-family="Helvetica, Arial, sans-serif">
+  <rect width="1280" height="640" fill="#0b1724"/>
+  <path d="M910 0 672 640M992 0 754 640M1075 0 836 640M1157 0 918 640M1239 0 1000 640M1321 0 1082 640" stroke="#1b2a3b"/>
+  <rect x="65" y="58" width="9" height="41" rx="4.5" fill="#76b5ea"/>
+  <text x="92" y="94" font-size="40" font-weight="700" fill="#fff">Ditfa Code</text>
+  <text x="62" y="268" font-size="66" font-weight="700" fill="#fff">Your terminal. Your AI.</text>
+  <text x="65" y="326" font-size="25" fill="#b9c7d4">Read code. Make changes. Keep control of the workflow.</text>
+  <rect x="66" y="379" width="1149" height="123" rx="14" fill="#122236" stroke="#2b4766" stroke-width="2"/>
+  <text x="91" y="449" font-size="24" fill="#eaf2f9" font-family="Menlo, Consolas, monospace">$ ditfa "explain this project"</text>
+  <path d="M65 555.500H1216" stroke="#2a3b4d"/>
+  <text x="65" y="597" font-size="19" font-weight="700" fill="#b9d3ea">ditfa.com</text>
+</svg>

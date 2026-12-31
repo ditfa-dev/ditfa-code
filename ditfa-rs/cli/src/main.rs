@@ -556,7 +556,7 @@ struct AppServerCommand {
     /// enabled = false
     /// ```
     ///
-    /// See https://github.com/ditfa-dev/ditfa-code-cli/blob/main/docs/config.md#metrics for more details.
+    /// See https://github.com/ditfa-dev/ditfa-code/blob/main/docs/config.md#metrics for more details.
     #[arg(long = "analytics-default-enabled")]
     analytics_default_enabled: bool,
 
@@ -812,7 +812,7 @@ fn run_update_command() -> anyhow::Result<()> {
     {
         let Some(action) = ditfa_tui::get_update_action() else {
             anyhow::bail!(
-                "Could not detect the Ditfa installation method. Please update manually: https://github.com/ditfa-dev/ditfa-code-cli#readme"
+                "Could not detect the Ditfa installation method. Please update manually: https://github.com/ditfa-dev/ditfa-code#readme"
             );
         };
         run_update_action(action)

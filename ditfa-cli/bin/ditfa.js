@@ -19,7 +19,7 @@ const PLATFORM_PACKAGE_BY_TARGET = {
   "x86_64-apple-darwin": "ditfa-darwin-x64",
   "aarch64-apple-darwin": "ditfa-darwin-arm64",
   "x86_64-pc-windows-msvc": "ditfa-win32-x64",
-  "aarch64-pc-windows-msvc": "ditfa-win32-arm64",
+  "aarch64-pc-windows-msvc": "@ditfa/cli-win32-arm64",
 };
 
 const { platform, arch } = process;
@@ -99,10 +99,10 @@ function findDitfaExecutable() {
   const packageManager = detectPackageManager();
   const updateCommand =
     packageManager === "bun"
-      ? "bun install -g ditfa@latest"
+      ? "bun install -g @ditfa/code@latest"
       : packageManager === "pnpm"
-        ? "pnpm add -g ditfa@latest"
-        : "npm install -g ditfa@latest";
+        ? "pnpm add -g @ditfa/code@latest"
+        : "npm install -g @ditfa/code@latest";
   console.error(
     `ditfa: missing optional dependency ${platformPackage}. Reinstall Ditfa: ${updateCommand}`,
   );
@@ -124,7 +124,7 @@ function isPnpmOwnedDitfaInstall(nodeModulesDir) {
 
   try {
     return (
-      realpathSync(path.join(nodeModulesDir, "ditfa")) ===
+      realpathSync(path.join(nodeModulesDir, "@ditfa", "code")) ===
       ditfaPackageRoot
     );
   } catch {

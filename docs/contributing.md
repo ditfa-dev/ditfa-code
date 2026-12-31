@@ -1,6 +1,6 @@
 ## Contributing
 
-Ditfa Code is open source and contributions are welcome.
+Ditfa Code CLI is open source and contributions are welcome.
 
 ### Before you start
 

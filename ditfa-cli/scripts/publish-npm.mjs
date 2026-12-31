@@ -1,10 +1,10 @@
 #!/usr/bin/env node
-// Publishes the `ditfa` npm package and one package per platform from the
+// Publishes the `@ditfa/code` npm package and one package per platform from the
 // GitHub Release archives.
 //
 //   node ditfa-cli/scripts/publish-npm.mjs --dist dist --version 0.2.0 [--dry-run]
 //
-// `ditfa` is a small launcher (bin/ditfa.js) whose optionalDependencies pull in
+// `@ditfa/code` is a small launcher (bin/ditfa.js) whose optionalDependencies pull in
 // only the package matching the user's OS and CPU, the way esbuild and turbo
 // ship native binaries.
 
@@ -20,7 +20,8 @@ const PLATFORMS = [
   { target: "x86_64-apple-darwin", name: "ditfa-darwin-x64", os: "darwin", cpu: "x64" },
   { target: "aarch64-apple-darwin", name: "ditfa-darwin-arm64", os: "darwin", cpu: "arm64" },
   { target: "x86_64-pc-windows-msvc", name: "ditfa-win32-x64", os: "win32", cpu: "x64" },
-  { target: "aarch64-pc-windows-msvc", name: "ditfa-win32-arm64", os: "win32", cpu: "arm64" },
+  // npm rejects the unscoped name as spam, so this one lives in our organization.
+  { target: "aarch64-pc-windows-msvc", name: "@ditfa/cli-win32-arm64", os: "win32", cpu: "arm64" },
 ];
 
 function parseArgs(argv) {
@@ -40,7 +41,25 @@ function run(command, args, cwd) {
   execFileSync(command, args, { cwd, stdio: "inherit" });
 }
 
+// A version can be published only once, so a retry skips what an earlier run finished.
+function isPublished(name, version) {
+  try {
+    const found = execFileSync("npm", ["view", `${name}@${version}`, "version"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return found.trim() === version;
+  } catch {
+    return false;
+  }
+}
+
 function publish(dir, dryRun) {
+  const { name, version } = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8"));
+  if (isPublished(name, version)) {
+    console.log(`${name}@${version} is already published`);
+    return;
+  }
   const flags = ["publish", "--access", "public"];
   if (process.env.GITHUB_ACTIONS === "true") flags.push("--provenance");
   if (dryRun) flags.push("--dry-run");
@@ -112,4 +131,17 @@ writeFileSync(
   )}\n`,
 );
 publish(main, dryRun);
-console.log(`published ditfa@${version} with ${published.join(", ")}`);
+// The package was called `@ditfa/cli` up to 0.1.5. Both own the `ditfa` command, so npm
+// refuses to install the new one beside the old one.
+if (!dryRun) {
+  try {
+    run("npm", [
+      "deprecate",
+      "@ditfa/cli",
+      `Renamed to ${launcher.name}. Run: npm uninstall -g @ditfa/cli && npm install -g ${launcher.name}`,
+    ]);
+  } catch {
+    console.warn("could not mark @ditfa/cli as renamed");
+  }
+}
+console.log(`published ${launcher.name}@${version} with ${published.join(", ")}`);

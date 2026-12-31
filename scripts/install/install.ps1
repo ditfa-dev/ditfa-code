@@ -1,6 +1,6 @@
 # Ditfa Code CLI installer for Windows.
 #
-#   irm https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.ps1 | iex
+#   irm https://github.com/ditfa-dev/ditfa-code/releases/latest/download/install.ps1 | iex
 #
 # Environment:
 #   DITFA_VERSION      release to install, e.g. 0.2.0 (default: latest)
@@ -10,7 +10,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 Set-StrictMode -Version Latest
 
-$Repo = "ditfa-dev/ditfa-code-cli"
+$Repo = "ditfa-dev/ditfa-code"
 $Version = if ($env:DITFA_VERSION) { $env:DITFA_VERSION } else { "latest" }
 $InstallDir = if ($env:DITFA_INSTALL_DIR) {
     $env:DITFA_INSTALL_DIR

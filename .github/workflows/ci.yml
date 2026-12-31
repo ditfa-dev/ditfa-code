@@ -30,12 +30,14 @@ jobs:
       run:
         working-directory: ditfa-rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@1.95.0
+      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ditfa-rs
           shared-key: lint
@@ -61,14 +63,16 @@ jobs:
       run:
         working-directory: ditfa-rs
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ditfa-rs
           shared-key: test
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2
         with:
           tool: cargo-nextest
       - name: Provider, transport and config tests
@@ -90,17 +94,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-14, windows-2022]
+        os: [ubuntu-24.04, macos-15, windows-2022]
     defaults:
       run:
         working-directory: ditfa-rs
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - if: runner.os == 'Linux'
         uses: ./.github/actions/free-disk
-      - uses: dtolnay/rust-toolchain@1.95.0
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: ditfa-rs
           shared-key: build
@@ -118,13 +124,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: No upstream naming outside the license notice
         run: |
           # Allowed: the Apache-2.0 NOTICE/LICENSE and OpenAI model identifiers,
-          # which the OpenAI API only accepts under their real names.
+          # which the OpenAI API only accepts under their real names. Codex is also
+          # named where it means the user's own app: `ditfa codex` opens it and the
+          # session import reads it.
           hits=$(git grep -nI -i codex -- . ':!LICENSE' ':!NOTICE' ':!.github/workflows/ci.yml' \
-            | grep -viE 'gpt-[0-9.]+(-[a-z]+)?-codex|codex-(max|mini)' || true)
+            ':!ditfa-rs/cli/src/ai_apps*.rs' ':!ditfa-rs/external-agent-migration' \
+            ':!ditfa-rs/tui/src/external_agent_config_migration_source.rs' \
+            ':!ditfa-rs/tui/src/snapshots/*external_agent_config_source_prompt.snap' \
+            | grep -viE 'gpt-[0-9.]+(-[a-z]+)?-codex|codex-(max|mini)|ditfa codex|AiApp::Codex|Subcommand::Codex|Codex\(AiAppCommand\)|Open Codex on|/codex/models|Codex, Claude Code, Antigravity|^ditfa-rs/cli/src/main.rs:[0-9]+: +"codex",$' || true)
           if [ -n "$hits" ]; then
             echo "$hits" | head -40
             echo "::error::Found $(echo "$hits" | wc -l) upstream references."
@@ -136,8 +149,10 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - name: Launcher parses and reports a missing binary clearly

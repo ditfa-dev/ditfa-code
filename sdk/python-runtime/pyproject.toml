@@ -21,9 +21,9 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ditfa-dev/ditfa-code-cli"
-Repository = "https://github.com/ditfa-dev/ditfa-code-cli"
-Issues = "https://github.com/ditfa-dev/ditfa-code-cli/issues"
+Homepage = "https://github.com/ditfa-dev/ditfa-code"
+Repository = "https://github.com/ditfa-dev/ditfa-code"
+Issues = "https://github.com/ditfa-dev/ditfa-code/issues"
 
 [tool.hatch.build]
 exclude = [
