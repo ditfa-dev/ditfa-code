@@ -240,7 +240,7 @@ fn canonical_source_path(path: &Path) -> io::Result<PathBuf> {
     fs::canonicalize(path)
 }
 
-fn session_content_sha256(path: &Path) -> io::Result<String> {
+pub(super) fn session_content_sha256(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buffer = [0; SESSION_HASH_BUFFER_SIZE];

@@ -54,6 +54,7 @@ const LINUX_PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
 ];
 
 const MAX_UNREADABLE_GLOB_MATCHES: usize = 8192;
+pub(crate) const WSL_INTEROP_DIR: &str = "/run/WSL";
 
 /// Options that control how bubblewrap is invoked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,8 @@ pub(crate) struct BwrapOptions {
     pub mount_proc: bool,
     /// How networking should be configured inside the bubblewrap sandbox.
     pub network_mode: BwrapNetworkMode,
+    /// Hide the WSL Windows interop socket from commands with restricted filesystem access.
+    pub mask_wsl_interop: bool,
     /// Optional maximum depth for expanding unreadable glob patterns with ripgrep.
     ///
     /// Keep this uncapped by default so existing nested deny-read matches are
@@ -77,6 +80,7 @@ impl Default for BwrapOptions {
         Self {
             mount_proc: true,
             network_mode: BwrapNetworkMode::FullAccess,
+            mask_wsl_interop: false,
             glob_scan_max_depth: None,
         }
     }
@@ -271,10 +275,18 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         "--bind".to_string(),
         "/".to_string(),
         "/".to_string(),
+        // Preserve nodev on the root bind while exposing only standard devices.
+        "--dev".to_string(),
+        "/dev".to_string(),
+        // Restore shared memory without exposing other host devices.
+        "--bind-try".to_string(),
+        "/dev/shm".to_string(),
+        "/dev/shm".to_string(),
         // Always enter a fresh user namespace so root inside a container does
         // not need ambient CAP_SYS_ADMIN to create the remaining namespaces.
         "--unshare-user".to_string(),
         "--unshare-pid".to_string(),
+        "--unshare-ipc".to_string(),
     ];
     if options.network_mode.should_unshare_network() {
         args.push("--unshare-net".to_string());
@@ -283,6 +295,8 @@ fn create_bwrap_flags_full_filesystem(command: Vec<String>, options: BwrapOption
         args.push("--proc".to_string());
         args.push("/proc".to_string());
     }
+    args.push("--cap-drop".to_string());
+    args.push("ALL".to_string());
     args.push("--".to_string());
     args.extend(command);
     BwrapArgs {
@@ -318,10 +332,24 @@ fn create_bwrap_flags(
     args.push("--new-session".to_string());
     args.push("--die-with-parent".to_string());
     args.extend(filesystem_args);
+    if options.mask_wsl_interop {
+        // WSL's Windows-process bridge uses Unix sockets under /run/WSL.
+        // Mask them after all filesystem binds so network access cannot bypass
+        // the Linux filesystem policy by launching an unrestricted Windows process.
+        args.push("--tmpfs".to_string());
+        args.push(WSL_INTEROP_DIR.to_string());
+        if !options.mount_proc {
+            // Without a fresh procfs, the root bind retains the host procfs.
+            // Hide it so /proc/<host-pid>/root cannot alias the interop sockets.
+            args.push("--tmpfs".to_string());
+            args.push("/proc".to_string());
+        }
+    }
     // Request a user namespace explicitly rather than relying on bubblewrap's
     // auto-enable behavior, which is skipped when the caller runs as uid 0.
     args.push("--unshare-user".to_string());
     args.push("--unshare-pid".to_string());
+    args.push("--unshare-ipc".to_string());
     if options.network_mode.should_unshare_network() {
         args.push("--unshare-net".to_string());
     }
@@ -338,6 +366,8 @@ fn create_bwrap_flags(
         args.push("--chdir".to_string());
         args.push(path_to_string(normalized_command_cwd.as_path()));
     }
+    args.push("--cap-drop".to_string());
+    args.push("ALL".to_string());
     args.push("--".to_string());
     args.extend(command);
     Ok(BwrapArgs {
@@ -430,9 +460,14 @@ fn create_filesystem_args(
     // to the existing matches we can see before constructing the mount overlay;
     // core tool helpers still evaluate the original patterns directly at read time.
     unreadable_roots.extend(
-        expand_unreadable_globs_with_ripgrep(&unreadable_globs, cwd, glob_scan_max_depth)?
-            .into_iter()
-            .map(AbsolutePathBuf::into_path_buf),
+        expand_unreadable_globs_with_ripgrep(
+            &unreadable_globs,
+            cwd,
+            file_system_sandbox_policy,
+            glob_scan_max_depth,
+        )?
+        .into_iter()
+        .map(AbsolutePathBuf::into_path_buf),
     );
     unreadable_roots.sort();
     unreadable_roots.dedup();
@@ -697,27 +732,68 @@ fn ancestor_has_git_metadata(ancestor: &Path) -> bool {
     false
 }
 
+/// Finds `rg` for the scan that runs before the sandbox exists. A `PATH` entry that the
+/// sandboxed command could write to is skipped, because it would run outside the sandbox.
+fn find_protected_ripgrep(
+    file_system_policy: &FileSystemSandboxPolicy,
+    cwd: &Path,
+) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("rg"))
+        .filter(|candidate| candidate.is_file())
+        .find_map(|candidate| {
+            let resolved = candidate.canonicalize().ok()?;
+            let writable = [&candidate, &resolved]
+                .into_iter()
+                .any(|path| file_system_policy.can_write_path_with_cwd(path, cwd));
+            (!writable).then_some(resolved)
+        })
+}
+
 fn expand_unreadable_globs_with_ripgrep(
     patterns: &[String],
     cwd: &Path,
+    file_system_policy: &FileSystemSandboxPolicy,
     max_depth: Option<usize>,
 ) -> Result<Vec<AbsolutePathBuf>> {
     if patterns.is_empty() || max_depth == Some(0) {
         return Ok(Vec::new());
     }
 
+    let rg_path = find_protected_ripgrep(file_system_policy, cwd);
+
     // Group each pattern by the static path prefix before its first glob
     // metacharacter. That keeps scans narrow, avoids searching from `/`, and
     // lets one `rg --files` call handle all patterns under the same root.
     let mut patterns_by_search_root: BTreeMap<AbsolutePathBuf, Vec<String>> = BTreeMap::new();
     for pattern in patterns {
-        if let Some((search_root, glob)) = split_pattern_for_ripgrep(pattern, cwd)
-            && search_root.as_path().is_dir()
-        {
-            patterns_by_search_root
-                .entry(search_root)
-                .or_default()
-                .push(glob);
+        let Some((search_root, glob)) = split_pattern_for_ripgrep(pattern, cwd) else {
+            return Err(DitfaErr::Fatal(format!(
+                "unreadable glob `{pattern}` cannot be safely expanded; use a pattern with a non-root directory prefix"
+            )));
+        };
+        // Follow symlink roots, but never discard a deny because inspecting its
+        // search root failed. Only absent or non-directory roots have no matches.
+        match fs::metadata(search_root.as_path()) {
+            Ok(metadata) if metadata.is_dir() => {
+                patterns_by_search_root
+                    .entry(search_root)
+                    .or_default()
+                    .push(glob);
+            }
+            Ok(_) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(err) => {
+                return Err(DitfaErr::Fatal(format!(
+                    "failed to inspect unreadable glob search root {}: {err}",
+                    search_root.display()
+                )));
+            }
         }
     }
 
@@ -726,7 +802,11 @@ fn expand_unreadable_globs_with_ripgrep(
     // bypassing an unreadable glob match.
     let mut expanded_paths = BTreeSet::new();
     for (search_root, globs) in patterns_by_search_root {
-        for path in ripgrep_files(search_root.as_path(), &globs, max_depth)? {
+        let paths = match &rg_path {
+            Some(rg_path) => ripgrep_files(rg_path, search_root.as_path(), &globs, max_depth)?,
+            None => glob_files(search_root.as_path(), &globs, max_depth)?,
+        };
+        for path in paths {
             if let Some(target) = canonical_target_if_symlinked_path(path.as_path()) {
                 expanded_paths.insert(AbsolutePathBuf::from_absolute_path_checked(target)?);
             }
@@ -808,6 +888,7 @@ fn escape_unclosed_glob_classes(glob: &str) -> String {
 }
 
 fn ripgrep_files(
+    rg_path: &Path,
     search_root: &Path,
     globs: &[String],
     max_depth: Option<usize>,
@@ -815,8 +896,9 @@ fn ripgrep_files(
     // Use `rg --files` rather than shell expansion so dotfiles and ignored files
     // are still considered. A status 1 with no stderr is ripgrep's "no matches"
     // case, not a sandbox construction error.
-    let mut command = Command::new("rg");
+    let mut command = Command::new(rg_path);
     command
+        .arg("--no-config")
         .arg("--files")
         .arg("--hidden")
         .arg("--no-ignore")
@@ -833,7 +915,7 @@ fn ripgrep_files(
      * Prefer ripgrep for unreadable glob expansion because it is fast and
      * already implements the file-walking semantics we want here: include
      * dotfiles, ignore ignore files, and do not recurse through symlinked
-     * directories. If `rg` is not installed in the runtime environment, fall
+     * directories. If the selected `rg` is unavailable at execution time, fall
      * back to the internal globset walker so sandbox construction still masks
      * matching paths. Other ripgrep failures stay fatal so deny-read does not
      * silently weaken.
@@ -1401,11 +1483,19 @@ mod tests {
                 "--bind".to_string(),
                 "/".to_string(),
                 "/".to_string(),
+                "--dev".to_string(),
+                "/dev".to_string(),
+                "--bind-try".to_string(),
+                "/dev/shm".to_string(),
+                "/dev/shm".to_string(),
                 "--unshare-user".to_string(),
                 "--unshare-pid".to_string(),
+                "--unshare-ipc".to_string(),
                 "--unshare-net".to_string(),
                 "--proc".to_string(),
                 "/proc".to_string(),
+                "--cap-drop".to_string(),
+                "ALL".to_string(),
                 "--".to_string(),
                 "/bin/true".to_string(),
             ]
@@ -2662,10 +2752,20 @@ mod tests {
     }
 
     #[test]
-    fn root_prefix_unreadable_globs_are_too_broad_for_linux_expansion() {
+    fn root_prefix_unreadable_globs_fail_closed_on_linux() {
+        let policy = default_policy_with_unreadable_glob("/**/*.env".to_string());
+        let error = create_bwrap_command_args(
+            vec!["/bin/true".to_string()],
+            &policy,
+            Path::new("/tmp"),
+            Path::new("/tmp"),
+            BwrapOptions::default(),
+        )
+        .expect_err("root-prefix deny-read glob must reject sandbox construction");
+
         assert_eq!(
-            split_pattern_for_ripgrep("/**/*.env", Path::new("/tmp")),
-            None
+            error.to_string(),
+            "Fatal error: unreadable glob `/**/*.env` cannot be safely expanded; use a pattern with a non-root directory prefix"
         );
     }
 

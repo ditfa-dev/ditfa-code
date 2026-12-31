@@ -1,8 +1,10 @@
 use crate::ClaSource;
+use crate::CodexSource;
 use crate::CurSource;
 use crate::RewriteProfile;
 use crate::detect::plugins;
 use crate::detect::sessions::detect_recent_cla_sessions_with_limits;
+use crate::detect::sessions::detect_recent_codex_sessions_with_limits;
 use crate::detect::sessions::detect_recent_cur_sessions_with_limits;
 use crate::model::ExternalAgentSessionImportLimits;
 use crate::sessions::ExternalAgentSessionMigration;
@@ -48,16 +50,17 @@ pub(super) enum ExternalAgentSource {
     #[default]
     Cla,
     Cur,
+    Codex,
 }
 
 impl ExternalAgentSource {
     pub(super) fn from_migration_source(migration_source: Option<&str>) -> Self {
-        if migration_source
-            .is_some_and(|source| source.eq_ignore_ascii_case(CurSource::MIGRATION_SOURCE))
-        {
-            Self::Cur
-        } else {
-            Self::Cla
+        match migration_source {
+            Some(source) if source.eq_ignore_ascii_case(CurSource::MIGRATION_SOURCE) => Self::Cur,
+            Some(source) if source.eq_ignore_ascii_case(CodexSource::MIGRATION_SOURCE) => {
+                Self::Codex
+            }
+            _ => Self::Cla,
         }
     }
 
@@ -65,13 +68,14 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::CONFIG_DIR,
             Self::Cur => CurSource::CONFIG_DIR,
+            Self::Codex => CodexSource::CONFIG_DIR,
         }
     }
 
     pub(super) fn supports_memory(self) -> bool {
         match self {
             Self::Cla => true,
-            Self::Cur => false,
+            Self::Cur | Self::Codex => false,
         }
     }
 
@@ -80,6 +84,7 @@ impl ExternalAgentSource {
             (Self::Cla, _) => ClaSource::SETTINGS_FILE,
             (Self::Cur, MigrationScope::Home) => CurSource::HOME_CONFIG_FILE,
             (Self::Cur, MigrationScope::Repository { .. }) => CurSource::PROJECT_CONFIG_FILE,
+            (Self::Codex, _) => CodexSource::CONFIG_FILE,
         }
     }
 
@@ -91,6 +96,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::effective_settings(source_settings),
             Self::Cur => CurSource::effective_settings(source_config_dir, source_settings),
+            Self::Codex => CodexSource::effective_settings(source_config_dir, source_settings),
         }
     }
 
@@ -98,6 +104,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::build_config(settings),
             Self::Cur => CurSource::build_config(settings),
+            Self::Codex => CodexSource::build_config(settings),
         }
     }
 
@@ -108,7 +115,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => Ok(plugins::detect_cla_plugins(&context)),
             Self::Cur if context.repo_root.is_none() => plugins::detect_cur_plugins(&context),
-            Self::Cur => Ok(None),
+            Self::Cur | Self::Codex => Ok(None),
         }
     }
 
@@ -116,6 +123,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => plugins::can_detect_cla_plugins(settings),
             Self::Cur => true,
+            Self::Codex => false,
         }
     }
 
@@ -132,12 +140,31 @@ impl ExternalAgentSource {
             Self::Cur => {
                 detect_recent_cur_sessions_with_limits(external_agent_home, ditfa_home, limits)
             }
+            Self::Codex => {
+                detect_recent_codex_sessions_with_limits(external_agent_home, ditfa_home, limits)
+            }
+        }
+    }
+
+    pub(super) fn sessions_root(self, external_agent_home: &Path) -> PathBuf {
+        match self {
+            Self::Cla | Self::Cur => external_agent_home.join("projects"),
+            Self::Codex => external_agent_home.join(CodexSource::SESSIONS_DIR),
+        }
+    }
+
+    pub(super) fn is_session_file_name(self, path: &Path) -> bool {
+        match self {
+            Self::Cla | Self::Cur => {
+                path.extension().and_then(|value| value.to_str()) == Some("jsonl")
+            }
+            Self::Codex => crate::detect::sessions::is_codex_session_file(path),
         }
     }
 
     pub(super) fn session_metadata_mode(self) -> SessionMetadataMode {
         match self {
-            Self::Cla => SessionMetadataMode::Embedded,
+            Self::Cla | Self::Codex => SessionMetadataMode::Embedded,
             Self::Cur => SessionMetadataMode::MigrationFallback,
         }
     }
@@ -145,7 +172,7 @@ impl ExternalAgentSource {
     pub(super) fn connector_metadata_roots(self, external_agent_home: &Path) -> Vec<PathBuf> {
         match self {
             Self::Cla => ClaSource::connector_metadata_roots(external_agent_home),
-            Self::Cur => Vec::new(),
+            Self::Cur | Self::Codex => Vec::new(),
         }
     }
 
@@ -167,6 +194,7 @@ impl ExternalAgentSource {
                 })
                 .unwrap_or_default()),
             Self::Cur => source_cur::marketplace_import_sources(external_agent_home),
+            Self::Codex => Ok(BTreeMap::new()),
         }
     }
 
@@ -180,6 +208,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::build_mcp_config(source_root, external_agent_home, settings),
             Self::Cur => CurSource::build_mcp_config(source_config_dir),
+            Self::Codex => CodexSource::build_mcp_config(source_config_dir),
         }
     }
 
@@ -191,6 +220,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => source_root,
             Self::Cur => source_config_dir.join("mcp.json"),
+            Self::Codex => source_config_dir.join(CodexSource::CONFIG_FILE),
         }
     }
 
@@ -201,6 +231,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::repo_instruction_source_groups(repo_root),
             Self::Cur => CurSource::repo_instruction_source_groups(repo_root),
+            Self::Codex => CodexSource::repo_instruction_source_groups(repo_root),
         }
     }
 
@@ -211,6 +242,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::home_instruction_sources(external_agent_home),
             Self::Cur => Ok(Vec::new()),
+            Self::Codex => CodexSource::home_instruction_sources(external_agent_home),
         }
     }
 
@@ -218,6 +250,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::read_instruction_source(path),
             Self::Cur => CurSource::read_instruction_source(path),
+            Self::Codex => CodexSource::read_instruction_source(path),
         }
     }
 
@@ -229,6 +262,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => source_cla::import_source_commands(source_commands, target_skills),
             Self::Cur => source_cur::import_source_commands(source_commands, target_skills),
+            Self::Codex => CodexSource::import_source_commands(source_commands, target_skills),
         }
     }
 
@@ -240,6 +274,9 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => source_cla::count_missing_source_commands(source_commands, target_skills),
             Self::Cur => source_cur::count_missing_source_commands(source_commands, target_skills),
+            Self::Codex => {
+                CodexSource::count_missing_source_commands(source_commands, target_skills)
+            }
         }
     }
 
@@ -251,6 +288,9 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => source_cla::missing_source_command_names(source_commands, target_skills),
             Self::Cur => source_cur::missing_source_command_names(source_commands, target_skills),
+            Self::Codex => {
+                CodexSource::missing_source_command_names(source_commands, target_skills)
+            }
         }
     }
 
@@ -262,6 +302,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::import_subagents(source_agents, target_agents),
             Self::Cur => CurSource::import_subagents(source_agents, target_agents),
+            Self::Codex => CodexSource::import_subagents(source_agents, target_agents),
         }
     }
 
@@ -273,6 +314,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::hook_event_names(source_dir, target_hooks),
             Self::Cur => CurSource::hook_event_names(source_dir, target_hooks),
+            Self::Codex => CodexSource::hook_event_names(source_dir, target_hooks),
         }
     }
 
@@ -280,6 +322,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => ClaSource::import_hooks(source_dir, target_hooks),
             Self::Cur => CurSource::import_hooks(source_dir, target_hooks),
+            Self::Codex => CodexSource::import_hooks(source_dir, target_hooks),
         }
     }
 
@@ -287,6 +330,7 @@ impl ExternalAgentSource {
         match self {
             Self::Cla => source_cla::REWRITE_PROFILE,
             Self::Cur => source_cur::REWRITE_PROFILE,
+            Self::Codex => CodexSource::REWRITE_PROFILE,
         }
     }
 }

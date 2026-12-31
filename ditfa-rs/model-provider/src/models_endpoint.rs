@@ -21,12 +21,14 @@ use ditfa_login::DitfaAuth;
 use ditfa_login::collect_auth_env_telemetry;
 use ditfa_login::default_client::create_client_for_route_async;
 use ditfa_model_provider_info::ModelProviderInfo;
+use ditfa_models_manager::compatible_listing::models_from_compatible_listing;
 use ditfa_models_manager::manager::ModelsEndpointClient;
 use ditfa_models_manager::manager::ModelsEndpointFuture;
 use ditfa_otel::TelemetryAuthMode;
 use ditfa_protocol::error::DitfaErr;
 use ditfa_protocol::error::Result as CoreResult;
 use ditfa_protocol::openai_models::ModelInfo;
+use ditfa_protocol::openai_models::ModelsResponse;
 use ditfa_response_debug_context::extract_response_debug_context;
 use ditfa_response_debug_context::telemetry_transport_error_message;
 use http::HeaderMap;
@@ -105,10 +107,11 @@ impl OpenAiModelsEndpoint {
                 .await?;
             let client = ModelsClient::new(transport, api_provider, api_auth)
                 .with_telemetry(Some(request_telemetry));
-            client
-                .list_models(request_url, HeaderMap::new())
+            let (body, etag) = client
+                .list_models_raw(request_url, HeaderMap::new())
                 .await
-                .map_err(map_api_error)
+                .map_err(map_api_error)?;
+            decode_models(&body).map(|models| (models, etag))
         })
         .await
         .map_err(|_| DitfaErr::Timeout)?
@@ -123,9 +126,32 @@ impl OpenAiModelsEndpoint {
     }
 }
 
+/// Accepts the full catalog format and the OpenAI-compatible `{"data":[…]}`
+/// listing that hosted chat providers (Ditfa included) return.
+fn decode_models(body: &[u8]) -> CoreResult<Vec<ModelInfo>> {
+    if let Ok(ModelsResponse { models }) = serde_json::from_slice::<ModelsResponse>(body) {
+        return Ok(models);
+    }
+    models_from_compatible_listing(body).ok_or_else(|| {
+        DitfaErr::Stream(
+            format!(
+                "failed to decode models response: {}",
+                String::from_utf8_lossy(body)
+            ),
+            None,
+        )
+    })
+}
+
 impl ModelsEndpointClient for OpenAiModelsEndpoint {
     fn has_command_auth(&self) -> bool {
         self.provider_info.has_command_auth()
+    }
+
+    fn catalog_provider(&self) -> Option<&'static str> {
+        self.provider_info
+            .is_ditfa()
+            .then_some(ditfa_model_provider_info::DITFA_PROVIDER_ID)
     }
 
     fn uses_ditfa_backend(&self) -> ModelsEndpointFuture<'_, bool> {

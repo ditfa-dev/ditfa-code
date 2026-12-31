@@ -41,6 +41,10 @@ const FREEFORM_INPUT_ARG: &str = "input";
 const NAMESPACE_SEPARATOR: &str = "__";
 /// Chat Completions function names are limited to 64 characters.
 const MAX_FUNCTION_NAME_LEN: usize = 64;
+/// Most reasoning replayed on one assistant message, about 10k tokens.
+const MAX_REPLAYED_REASONING_BYTES: usize = 40_000;
+/// Advice in a freeform tool description that is wrong once the tool is a function.
+const FREEFORM_ONLY_ADVICE: &str = " This is a FREEFORM tool, so do not wrap the patch in JSON.";
 
 /// How a function name sent to the model maps back to the core's tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,6 +121,7 @@ fn sanitize_function_name(name: &str) -> String {
 /// Translates a Responses request into a Chat Completions request body.
 pub(crate) fn build_chat_request(
     request: &ResponsesApiRequest,
+    replay_reasoning: bool,
 ) -> Result<(Value, ChatToolMap), ApiError> {
     let wire = serde_json::to_value(request)
         .map_err(|err| ApiError::Stream(format!("failed to encode chat request: {err}")))?;
@@ -133,7 +138,7 @@ pub(crate) fn build_chat_request(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let messages = convert_input(&request.instructions, &input, &tool_map);
+    let messages = convert_input(&request.instructions, &input, &tool_map, replay_reasoning);
 
     let mut body = Map::new();
     body.insert("model".into(), Value::String(request.model.clone()));
@@ -247,6 +252,10 @@ fn convert_tool(
         }
         Some("custom") => {
             let wire_name = flatten_name(namespace, name);
+            let description = format!(
+                "{}\n\nPass the raw tool input as the `{FREEFORM_INPUT_ARG}` string argument.",
+                description.replace(FREEFORM_ONLY_ADVICE, "")
+            );
             let mut input_description = String::from(
                 "The complete raw input for this tool, exactly as the tool expects it.",
             );
@@ -319,6 +328,8 @@ fn local_shell_function() -> Value {
 struct PendingAssistant {
     text: String,
     tool_calls: Vec<Value>,
+    /// Reasoning that led to `tool_calls`; stays empty unless replay is enabled.
+    reasoning: String,
 }
 
 impl PendingAssistant {
@@ -327,6 +338,8 @@ impl PendingAssistant {
     }
 
     fn flush(&mut self, messages: &mut Vec<Value>) {
+        // Taken before the early return so it never leaks onto a later message.
+        let reasoning = std::mem::take(&mut self.reasoning);
         if self.is_empty() {
             return;
         }
@@ -341,6 +354,13 @@ impl PendingAssistant {
             },
         );
         if !self.tool_calls.is_empty() {
+            if !reasoning.is_empty() {
+                // Over the cap, keep the end: it is what led to the calls. The cut depends only on
+                // this item, so later requests repeat it exactly.
+                let start = reasoning.len().saturating_sub(MAX_REPLAYED_REASONING_BYTES);
+                let start = reasoning.ceil_char_boundary(start);
+                message.insert("reasoning_content".into(), reasoning[start..].into());
+            }
             message.insert(
                 "tool_calls".into(),
                 Value::Array(std::mem::take(&mut self.tool_calls)),
@@ -350,7 +370,12 @@ impl PendingAssistant {
     }
 }
 
-fn convert_input(instructions: &str, input: &[Value], tool_map: &ChatToolMap) -> Vec<Value> {
+fn convert_input(
+    instructions: &str,
+    input: &[Value],
+    tool_map: &ChatToolMap,
+    replay_reasoning: bool,
+) -> Vec<Value> {
     // Reverse lookup so calls made in earlier turns are replayed under the same function name.
     let wire_names: HashMap<(Option<String>, String), String> = tool_map
         .tools
@@ -496,8 +521,13 @@ fn convert_input(instructions: &str, input: &[Value], tool_map: &ChatToolMap) ->
                 }));
                 deferred_images.extend(images);
             }
-            // Reasoning, hosted-tool calls, compaction markers and other Responses-only items
-            // have no Chat Completions equivalent.
+            "reasoning" if replay_reasoning => {
+                if let Some(content) = item.get("content").and_then(Value::as_array) {
+                    pending.reasoning.push_str(&text_of(content));
+                }
+            }
+            // Reasoning without replay, hosted-tool calls, compaction markers and other
+            // Responses-only items have no Chat Completions equivalent.
             _ => {}
         }
     }

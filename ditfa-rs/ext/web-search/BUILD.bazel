@@ -3,6 +3,7 @@ load("//:defs.bzl", "ditfa_rust_crate")
 ditfa_rust_crate(
     name = "web-search",
     compile_data = [
+        "web_run_basic_description.md",
         "web_run_description.md",
     ],
     crate_name = "ditfa_web_search_extension",

@@ -1,3 +1,4 @@
+mod ai_apps;
 pub(crate) mod debug_sandbox;
 mod exit_status;
 pub(crate) mod login;
@@ -9,6 +10,10 @@ use ditfa_utils_cli::CliConfigOverrides;
 use ditfa_utils_cli::ProfileV2Name;
 use std::path::PathBuf;
 
+pub use ai_apps::AiApp;
+pub use ai_apps::AiAppCommand;
+pub use ai_apps::pass_app_args_through;
+pub use ai_apps::run_ai_app;
 pub use debug_sandbox::run_command_under_landlock;
 pub use debug_sandbox::run_command_under_seatbelt;
 pub use debug_sandbox::run_command_under_windows_sandbox;
@@ -17,9 +22,7 @@ pub use login::read_api_key_from_stdin;
 pub use login::run_login_status;
 pub use login::run_login_with_access_token;
 pub use login::run_login_with_api_key;
-pub use login::run_login_with_chatgpt;
-pub use login::run_login_with_device_code;
-pub use login::run_login_with_device_code_fallback_to_browser;
+pub use login::run_login_with_ditfa;
 pub use login::run_logout;
 
 #[derive(Debug, Default, Args)]

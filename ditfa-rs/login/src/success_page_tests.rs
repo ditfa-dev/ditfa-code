@@ -1,45 +1,30 @@
-use base64::Engine;
 use pretty_assertions::assert_eq;
-use serde_json::json;
 
 use super::*;
 
-#[test]
-fn compose_success_url_uses_local_page_by_default() {
+fn local_url(ditfa_streamlined_login: bool) -> Url {
     let LoginSuccessRedirect::Local(url) = compose_success_url(
         /*port*/ 1455,
-        DEFAULT_ISSUER,
-        "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
-        "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
-        /*ditfa_streamlined_login*/ false,
+        ditfa_streamlined_login,
         &LoginSuccessPage::default(),
     ) else {
         panic!("expected local success redirect");
     };
-    let url = Url::parse(&url).expect("success URL should parse");
+    Url::parse(&url).expect("success URL should parse")
+}
+
+#[test]
+fn compose_success_url_uses_local_page_by_default() {
+    let url = local_url(/*ditfa_streamlined_login*/ false);
 
     assert_eq!(url.host_str(), Some("localhost"));
     assert_eq!(url.path(), "/success");
-    assert_eq!(
-        url.query_pairs()
-            .find(|(key, _)| key == "ditfa_streamlined_login"),
-        None
-    );
+    assert_eq!(url.query(), None);
 }
 
 #[test]
 fn compose_success_url_uses_streamlined_local_page_when_requested() {
-    let LoginSuccessRedirect::Local(url) = compose_success_url(
-        /*port*/ 1455,
-        DEFAULT_ISSUER,
-        "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
-        "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
-        /*ditfa_streamlined_login*/ true,
-        &LoginSuccessPage::default(),
-    ) else {
-        panic!("expected local success redirect");
-    };
-    let url = Url::parse(&url).expect("success URL should parse");
+    let url = local_url(/*ditfa_streamlined_login*/ true);
 
     assert_eq!(
         url.query_pairs()
@@ -54,9 +39,6 @@ fn compose_success_url_uses_hosted_page_when_requested() {
     assert_eq!(
         compose_success_url(
             /*port*/ 1455,
-            DEFAULT_ISSUER,
-            "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
-            "e30.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnt9fQ.sig",
             /*ditfa_streamlined_login*/ false,
             &LoginSuccessPage::Hosted {
                 url: Url::parse(DITFA_OPEN_APP_URL).expect("open app URL should parse"),
@@ -70,51 +52,13 @@ fn compose_success_url_uses_hosted_page_when_requested() {
 }
 
 #[test]
-fn compose_success_url_keeps_setup_on_local_page() {
-    let encode = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
-    let payload = encode(
-        serde_json::to_string(&json!({
-            "https://api.openai.com/auth": {
-                "completed_platform_onboarding": false,
-                "is_org_owner": true,
-                "organization_id": "org_123",
-                "project_id": "proj_123",
-            }
-        }))
-        .expect("payload should serialize")
-        .as_bytes(),
-    );
-    let access_payload = encode(
-        serde_json::to_string(&json!({
-            "https://api.openai.com/auth": {
-                "chatgpt_plan_type": "team",
-            }
-        }))
-        .expect("payload should serialize")
-        .as_bytes(),
-    );
-    let id_token = format!("e30.{payload}.sig");
-    let LoginSuccessRedirect::Local(url) = compose_success_url(
-        /*port*/ 1455,
-        DEFAULT_ISSUER,
-        &id_token,
-        &format!("e30.{access_payload}.sig"),
-        /*ditfa_streamlined_login*/ true,
-        &LoginSuccessPage::Hosted {
-            url: Url::parse(DITFA_OPEN_APP_URL).expect("open app URL should parse"),
-            app_brand: LoginSuccessPageBrand::Ditfa,
-        },
-    ) else {
-        panic!("expected local success redirect");
-    };
-    let url = Url::parse(&url).expect("success URL should parse");
-
-    assert_eq!(url.host_str(), Some("localhost"));
-    assert_eq!(url.path(), "/success");
-    assert_eq!(
-        url.query_pairs()
-            .find(|(key, _)| key == "needs_setup")
-            .map(|(_, value)| value.into_owned()),
-        Some("true".to_string())
-    );
+fn compose_success_url_never_carries_tokens_or_account_details() {
+    for streamlined in [false, true] {
+        let url = local_url(streamlined);
+        let keys: Vec<String> = url.query_pairs().map(|(key, _)| key.into_owned()).collect();
+        assert!(
+            keys.iter().all(|key| key == "ditfa_streamlined_login"),
+            "unexpected success URL parameters: {keys:?}"
+        );
+    }
 }

@@ -99,10 +99,10 @@ function findDitfaExecutable() {
   const packageManager = detectPackageManager();
   const updateCommand =
     packageManager === "bun"
-      ? "bun install -g @ditfa/cli@latest"
+      ? "bun install -g @ditfa/code@latest"
       : packageManager === "pnpm"
-        ? "pnpm add -g @ditfa/cli@latest"
-        : "npm install -g @ditfa/cli@latest";
+        ? "pnpm add -g @ditfa/code@latest"
+        : "npm install -g @ditfa/code@latest";
   console.error(
     `ditfa: missing optional dependency ${platformPackage}. Reinstall Ditfa: ${updateCommand}`,
   );
@@ -124,7 +124,7 @@ function isPnpmOwnedDitfaInstall(nodeModulesDir) {
 
   try {
     return (
-      realpathSync(path.join(nodeModulesDir, "@ditfa", "cli")) ===
+      realpathSync(path.join(nodeModulesDir, "@ditfa", "code")) ===
       ditfaPackageRoot
     );
   } catch {

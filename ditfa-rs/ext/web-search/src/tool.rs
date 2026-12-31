@@ -35,11 +35,13 @@ use url::Url;
 
 use crate::history::recent_input;
 use crate::output::SearchOutput;
+use crate::schema::CommandSet;
 use crate::schema::commands_schema;
 
 pub(crate) const WEB_NAMESPACE: &str = "web";
 pub(crate) const RUN_TOOL_NAME: &str = "run";
 const WEB_RUN_DESCRIPTION: &str = include_str!("../web_run_description.md");
+const WEB_RUN_BASIC_DESCRIPTION: &str = include_str!("../web_run_basic_description.md");
 const RESULTS_PAYLOAD_BYTES_METRIC: &str = "ditfa.web_search.results.payload_bytes";
 
 pub(crate) struct WebSearchTool {
@@ -47,6 +49,7 @@ pub(crate) struct WebSearchTool {
     pub(crate) provider: SharedModelProvider,
     pub(crate) settings: SearchSettings,
     pub(crate) originator: Option<String>,
+    pub(crate) commands: CommandSet,
 }
 
 impl ToolExecutor<ToolCall> for WebSearchTool {
@@ -56,17 +59,22 @@ impl ToolExecutor<ToolCall> for WebSearchTool {
 
     fn spec(&self) -> ToolSpec {
         // parse schema without compaction that removes field metadata/descriptions to match hosted tool definition
-        let parameters = match parse_tool_input_schema_without_compaction(&commands_schema()) {
-            Ok(parameters) => parameters,
-            Err(err) => panic!("search command schema should parse: {err}"),
-        };
+        let parameters =
+            match parse_tool_input_schema_without_compaction(&commands_schema(self.commands)) {
+                Ok(parameters) => parameters,
+                Err(err) => panic!("search command schema should parse: {err}"),
+            };
 
         ToolSpec::Namespace(ResponsesApiNamespace {
             name: WEB_NAMESPACE.to_string(),
             description: default_namespace_description(WEB_NAMESPACE),
             tools: vec![ResponsesApiNamespaceTool::Function(ResponsesApiTool {
                 name: RUN_TOOL_NAME.to_string(),
-                description: WEB_RUN_DESCRIPTION.to_string(),
+                description: match self.commands {
+                    CommandSet::All => WEB_RUN_DESCRIPTION,
+                    CommandSet::Basic => WEB_RUN_BASIC_DESCRIPTION,
+                }
+                .to_string(),
                 strict: false,
                 parameters,
                 output_schema: None,
@@ -138,7 +146,13 @@ impl WebSearchTool {
         let response = client
             .search(&request, extra_headers)
             .await
-            .map_err(|err| FunctionCallError::Fatal(err.to_string()))?;
+            .map_err(|err| match self.commands {
+                CommandSet::All => FunctionCallError::Fatal(err.to_string()),
+                // A search that fails must not end the turn: the agent can go on without it.
+                CommandSet::Basic => {
+                    FunctionCallError::RespondToModel(format!("Web search failed: {err}"))
+                }
+            })?;
         let output = response.output;
         let results = response.results;
         if let Some(results) = results.as_ref()

@@ -161,6 +161,46 @@ async fn streams_from_chat_completions_with_auth() {
 }
 
 #[tokio::test]
+async fn reasoning_replay_follows_the_request_option() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/loop/v1/chat/completions"))
+        .respond_with(sse_response("ok"))
+        .mount(&server)
+        .await;
+    let base_url = format!("{}/loop/v1", server.uri());
+    let client = ChatCompletionsClient::new(
+        ReqwestTransport::new(reqwest::Client::new()),
+        provider(&base_url),
+        Arc::new(BearerAuth),
+    );
+    let mut turn = request("ditfa-pro");
+    turn.input = serde_json::from_value(json!([
+        { "type": "reasoning", "summary": [], "content": [{ "type": "reasoning_text", "text": "Look." }] },
+        { "type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{}" },
+        { "type": "function_call_output", "call_id": "call_1", "output": "src" },
+    ]))
+    .expect("history");
+
+    for replay_reasoning in [false, true] {
+        let options = ChatCompletionsOptions {
+            replay_reasoning,
+            ..Default::default()
+        };
+        client
+            .stream_request(turn.clone(), options)
+            .await
+            .expect("stream should start");
+    }
+    let received = server.received_requests().await.expect("requests");
+    let reasoning: Vec<Value> = received
+        .iter()
+        .map(|request| body_of(request)["messages"][1]["reasoning_content"].clone())
+        .collect();
+    assert_eq!(reasoning, vec![Value::Null, json!("Look.")]);
+}
+
+#[tokio::test]
 async fn auto_model_uses_first_listed_model() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

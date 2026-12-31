@@ -111,6 +111,8 @@ pub fn map_api_error(err: ApiError) -> DitfaErr {
                             });
                         } else if err.error.error_type.as_deref() == Some("usage_not_included") {
                             return DitfaErr::UsageNotIncluded;
+                        } else if err.error.error_type.as_deref() == Some("insufficient_quota") {
+                            return DitfaErr::QuotaExceeded;
                         }
                     }
 

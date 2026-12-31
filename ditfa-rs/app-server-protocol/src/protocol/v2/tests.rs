@@ -73,6 +73,19 @@ fn test_absolute_path() -> AbsolutePathBuf {
 }
 
 #[test]
+fn chatgpt_auth_refresh_debug_output_hides_the_access_token() {
+    let response = ChatgptAuthTokensRefreshResponse {
+        access_token: "secret-token".to_string(),
+        chatgpt_account_id: "account".to_string(),
+        chatgpt_plan_type: None,
+    };
+    assert_eq!(
+        format!("{response:?}"),
+        r#"ChatgptAuthTokensRefreshResponse { access_token: "<redacted>", chatgpt_account_id: "account", chatgpt_plan_type: None }"#
+    );
+}
+
+#[test]
 fn thread_sources_round_trip_as_scalar_labels() {
     for (source, label) in [
         (ThreadSource::User, "user"),

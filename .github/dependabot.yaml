@@ -15,7 +15,6 @@ updates:
   - package-ecosystem: npm
     directories:
       - /
-      - /ditfa-vscode
       - /sdk/typescript
     schedule:
       interval: weekly

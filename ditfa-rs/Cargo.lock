@@ -3366,6 +3366,7 @@ dependencies = [
  "ditfa-utils-cargo-bin",
  "ditfa-utils-cli",
  "ditfa-utils-path",
+ "ditfa-utils-pty",
  "ditfa-windows-sandbox",
  "http 1.4.0",
  "insta",
@@ -3388,6 +3389,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-segmentation",
  "url",
+ "webbrowser",
  "which 8.0.0",
  "windows-sys 0.52.0",
  "wiremock",
@@ -4054,6 +4056,7 @@ dependencies = [
  "tokio",
  "toml 0.9.11+spec-1.1.0",
  "tracing",
+ "zstd",
 ]
 
 [[package]]
@@ -4835,6 +4838,7 @@ dependencies = [
  "ditfa-utils-pty",
  "futures",
  "keyring",
+ "libc",
  "memchr",
  "oauth2",
  "pretty_assertions",
@@ -4853,6 +4857,7 @@ dependencies = [
  "urlencoding",
  "webbrowser",
  "which 8.0.0",
+ "windows-sys 0.52.0",
  "wiremock",
 ]
 

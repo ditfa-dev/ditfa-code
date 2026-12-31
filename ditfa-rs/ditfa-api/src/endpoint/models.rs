@@ -2,6 +2,7 @@ use crate::auth::SharedAuthProvider;
 use crate::endpoint::session::EndpointSession;
 use crate::error::ApiError;
 use crate::provider::Provider;
+use bytes::Bytes;
 use ditfa_client::HttpTransport;
 use ditfa_client::RequestTelemetry;
 use ditfa_protocol::openai_models::ModelInfo;
@@ -48,6 +49,25 @@ impl<T: HttpTransport> ModelsClient<T> {
         request_url: String,
         extra_headers: HeaderMap,
     ) -> Result<(Vec<ModelInfo>, Option<String>), ApiError> {
+        let (body, header_etag) = self.list_models_raw(request_url, extra_headers).await?;
+        let ModelsResponse { models } =
+            serde_json::from_slice::<ModelsResponse>(&body).map_err(|e| {
+                ApiError::Stream(format!(
+                    "failed to decode models response: {e}; body: {}",
+                    String::from_utf8_lossy(&body)
+                ))
+            })?;
+
+        Ok((models, header_etag))
+    }
+
+    /// Fetches the model listing without decoding it, for callers that accept
+    /// more than one listing format.
+    pub async fn list_models_raw(
+        &self,
+        request_url: String,
+        extra_headers: HeaderMap,
+    ) -> Result<(Bytes, Option<String>), ApiError> {
         let resp = self
             .session
             .execute_with(
@@ -67,15 +87,7 @@ impl<T: HttpTransport> ModelsClient<T> {
             .and_then(|value| value.to_str().ok())
             .map(ToString::to_string);
 
-        let ModelsResponse { models } = serde_json::from_slice::<ModelsResponse>(&resp.body)
-            .map_err(|e| {
-                ApiError::Stream(format!(
-                    "failed to decode models response: {e}; body: {}",
-                    String::from_utf8_lossy(&resp.body)
-                ))
-            })?;
-
-        Ok((models, header_etag))
+        Ok((resp.body, header_etag))
     }
 }
 

@@ -159,9 +159,8 @@ model = "gpt-work"
         "unexpected error message: {message}"
     );
     assert!(
-        message.contains(
-            "https://github.com/ditfa-dev/ditfa-code-cli/blob/main/docs/config.md#profiles"
-        ),
+        message
+            .contains("https://github.com/ditfa-dev/ditfa-code/blob/main/docs/config.md#profiles"),
         "unexpected error message: {message}"
     );
 }

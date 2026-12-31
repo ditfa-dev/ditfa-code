@@ -1,11 +1,12 @@
 use super::*;
+use crate::session::tests::make_session_and_context;
+use crate::tools::sandboxing::ApprovalAttempt;
 use crate::tools::sandboxing::SandboxAttempt;
 use core_test_support::PathBufExt;
 use ditfa_protocol::config_types::WindowsSandboxLevel;
 use ditfa_protocol::models::AdditionalPermissionProfile;
 use ditfa_protocol::models::FileSystemPermissions;
 use ditfa_protocol::models::PermissionProfile;
-use ditfa_protocol::permissions::FileSystemSandboxPolicy;
 use ditfa_protocol::permissions::NetworkSandboxPolicy;
 use ditfa_protocol::protocol::GranularApprovalConfig;
 use ditfa_sandboxing::SandboxManager;
@@ -15,6 +16,7 @@ use ditfa_sandboxing::policy_transforms::effective_network_sandbox_policy;
 use ditfa_utils_path_uri::PathUri;
 use pretty_assertions::assert_eq;
 use std::collections::HashMap;
+use std::sync::Arc;
 fn test_turn_environment(environment_id: &str) -> crate::session::turn_context::TurnEnvironment {
     crate::session::turn_context::TurnEnvironment::new(
         environment_id.to_string(),
@@ -105,8 +107,17 @@ async fn permission_request_payload_uses_apply_patch_hook_name_and_aliases() {
         permissions_preapproved: false,
     };
 
+    let (session, turn) = make_session_and_context().await;
+    let ctx = ApprovalCtx {
+        session: &Arc::new(session),
+        turn: &Arc::new(turn),
+        call_id: "call-1",
+        attempt: ApprovalAttempt::UnsandboxedRetry,
+        retry_reason: None,
+        network_approval_context: None,
+    };
     let payload = runtime
-        .permission_request_payload(&req)
+        .permission_request_payload(&req, &ctx)
         .expect("permission request payload");
 
     assert_eq!(payload.tool_name.name(), "apply_patch");
@@ -179,7 +190,7 @@ async fn sandbox_cwd_uses_patch_action_cwd() {
 }
 
 #[tokio::test]
-async fn file_system_sandbox_context_uses_active_attempt() {
+async fn file_system_sandbox_context_preserves_executor_workspace_permissions() {
     let path = std::env::temp_dir()
         .join("apply-patch-runtime-attempt.txt")
         .abs();
@@ -205,18 +216,18 @@ async fn file_system_sandbox_context_uses_active_attempt() {
         additional_permissions: Some(additional_permissions.clone()),
         permissions_preapproved: false,
     };
-    let file_system_policy = FileSystemSandboxPolicy::default();
-    let permissions = PermissionProfile::from_runtime_permissions(
-        &file_system_policy,
-        NetworkSandboxPolicy::Restricted,
-    );
+    let exec_server_permissions = PermissionProfile::workspace_write();
+    let file_system_policy = exec_server_permissions.file_system_sandbox_policy();
+    let permissions = exec_server_permissions
+        .clone()
+        .materialize_project_roots_with_workspace_roots(std::slice::from_ref(&path));
     let manager = SandboxManager::new();
     let sandbox_policy_cwd = PathUri::from_abs_path(&path);
     let attempt = SandboxAttempt {
         sandbox: SandboxType::MacosSeatbelt,
         sandbox_requested: true,
         permissions: &permissions,
-        exec_server_permissions: &permissions,
+        exec_server_permissions: &exec_server_permissions,
         enforce_managed_network: false,
         manager: &manager,
         sandbox_cwd: &sandbox_policy_cwd,

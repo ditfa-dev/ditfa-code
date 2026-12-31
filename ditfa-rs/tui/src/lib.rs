@@ -96,7 +96,6 @@ mod app_info;
 mod app_server_approval_conversions;
 mod app_server_session;
 mod approval_events;
-mod ascii_animation;
 mod bottom_pane;
 mod branch_summary;
 mod chatwidget;
@@ -114,6 +113,7 @@ mod cwd_prompt;
 mod debug_config;
 mod diff_model;
 mod diff_render;
+mod ditfa_logo;
 mod exec_cell;
 mod exec_command;
 mod external_agent_config_migration;
@@ -122,7 +122,6 @@ mod external_agent_config_migration_model;
 mod external_agent_config_migration_source;
 mod external_editor;
 mod file_search;
-mod frames;
 mod get_git_diff;
 mod git_action_directives;
 mod goal_display;
@@ -2017,9 +2016,13 @@ fn should_show_onboarding(
 }
 
 fn should_show_login_screen(login_status: LoginStatus, config: &Config) -> bool {
-    // Only show the login screen for providers that actually require OpenAI auth
-    // (OpenAI or equivalents). For OSS/other providers, skip login entirely.
-    if !config.model_provider.requires_openai_auth {
+    // The sign-in step connects a Ditfa account. Other providers take their key
+    // from the environment or from `ditfa login --with-api-key`.
+    if !config.model_provider.is_ditfa() || !config.model_provider.requires_openai_auth {
+        return false;
+    }
+    // `DITFA_API_KEY` in the environment already authenticates every request.
+    if matches!(config.model_provider.api_key(), Ok(Some(_))) {
         return false;
     }
 

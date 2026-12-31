@@ -1750,7 +1750,8 @@ fn metadata_path_name(name: &OsStr) -> Option<&'static str> {
     PROTECTED_METADATA_PATH_NAMES
         .iter()
         .copied()
-        .find(|metadata_name| name == OsStr::new(metadata_name))
+        // `.GIT` names the same directory on the default macOS and Windows volumes.
+        .find(|metadata_name| name.eq_ignore_ascii_case(metadata_name))
 }
 
 fn metadata_child_of_writable_root(
@@ -2125,6 +2126,17 @@ mod tests {
         assert!(!file_system_policy.can_write_path_with_cwd(&dot_git_config, cwd.path()));
         assert!(!file_system_policy.can_write_path_with_cwd(&dot_agents_config, cwd.path()));
         assert!(!file_system_policy.can_write_path_with_cwd(&dot_ditfa_config, cwd.path()));
+        for alias in [
+            ".GIT/hooks/pre-commit",
+            ".Agents/config",
+            ".DITFA/config.toml",
+        ] {
+            assert!(
+                !file_system_policy
+                    .can_write_path_with_cwd(cwd.path().join(alias).as_path(), cwd.path()),
+                "{alias} names a protected directory on a case-insensitive volume"
+            );
+        }
 
         let writable_roots = file_system_policy.get_writable_roots_with_cwd(cwd.path());
         assert_eq!(writable_roots.len(), 1);

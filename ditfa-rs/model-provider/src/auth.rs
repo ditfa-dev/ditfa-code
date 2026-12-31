@@ -9,12 +9,14 @@ use ditfa_api::AuthProvider;
 use ditfa_api::SharedAuthProvider;
 use ditfa_login::AuthHeaders;
 use ditfa_login::AuthManager;
+use ditfa_login::DITFA_API_KEY_PREFIX;
 use ditfa_login::DitfaAuth;
 use ditfa_login::auth::AgentIdentityAuth;
 use ditfa_login::auth::AgentIdentityAuthError;
 use ditfa_login::auth::AgentIdentityAuthPolicy;
 use ditfa_model_provider_info::ModelProviderInfo;
 use ditfa_protocol::error::DitfaErr;
+use ditfa_protocol::error::EnvVarError;
 use ditfa_protocol::protocol::SessionSource;
 use http::HeaderMap;
 use http::HeaderValue;
@@ -190,6 +192,13 @@ pub(crate) fn resolve_provider_auth(
         return Ok(Arc::new(auth));
     }
 
+    if auth.is_some_and(|auth| !may_send_stored_auth(auth, provider)) {
+        return Err(DitfaErr::EnvVar(EnvVarError {
+            var: provider.env_key.clone().unwrap_or_default(),
+            instructions: provider.env_key_instructions.clone(),
+        }));
+    }
+
     Ok(match auth {
         Some(auth) => auth_provider_from_auth(auth),
         None => unauthenticated_auth_provider(),
@@ -207,6 +216,9 @@ pub(crate) async fn resolve_provider_auth_for_scope(
         session_source,
         agent_identity_session_fallback,
     } = scope;
+    if auth.is_some_and(|auth| !may_send_stored_auth(auth, provider)) {
+        return resolve_provider_auth(auth, provider).map(ResolvedProviderAuth::new);
+    }
     if let Some(DitfaAuth::AgentIdentity(agent_identity_auth)) = auth {
         return Ok(ResolvedProviderAuth::for_agent_identity(
             agent_identity_auth.clone(),
@@ -262,6 +274,16 @@ fn should_bootstrap_chatgpt_agent_identity(
 ) -> bool {
     agent_identity_policy == AgentIdentityAuthPolicy::ChatGptAuth
         && matches!(auth, Some(DitfaAuth::Chatgpt(_)))
+}
+
+/// Ditfa gets only its own keys: a login stored for another service, such as an
+/// OpenAI key or a ChatGPT session, must never reach its API. A provider that a
+/// config adds under another name is not covered, whatever its address.
+fn may_send_stored_auth(auth: &DitfaAuth, provider: &ModelProviderInfo) -> bool {
+    !provider.is_ditfa()
+        || auth
+            .api_key()
+            .is_some_and(|key| key.starts_with(DITFA_API_KEY_PREFIX))
 }
 
 fn bearer_auth_for_provider(
@@ -477,6 +499,27 @@ mod tests {
             Err(err) => panic!("unexpected auth error: {err:?}"),
             Ok(_) => panic!("Bedrock API key auth should be rejected"),
         }
+    }
+
+    #[test]
+    fn ditfa_provider_sends_only_ditfa_keys() {
+        let provider = ModelProviderInfo {
+            // Whatever the environment of the test run holds.
+            env_key: None,
+            ..ditfa_model_provider_info::built_in_model_providers(/*openai_base_url*/ None)
+                [ditfa_model_provider_info::DITFA_PROVIDER_ID]
+                .clone()
+        };
+        let resolve = |key: &str| {
+            resolve_provider_auth(Some(&DitfaAuth::from_api_key(key)), &provider)
+                .map(|auth| auth.to_auth_headers().get(AUTHORIZATION).cloned())
+        };
+
+        assert!(matches!(resolve("sk-openai"), Err(DitfaErr::EnvVar(_))));
+        assert_eq!(
+            resolve("dt-ditfa").expect("a Ditfa key should be sent"),
+            Some(HeaderValue::from_static("Bearer dt-ditfa"))
+        );
     }
 
     #[tokio::test]

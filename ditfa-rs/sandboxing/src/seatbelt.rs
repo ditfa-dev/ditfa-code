@@ -18,6 +18,9 @@ use std::path::PathBuf;
 use tracing::warn;
 use url::Url;
 
+#[path = "seatbelt_write_guards.rs"]
+mod write_guards;
+
 const MACOS_SEATBELT_BASE_POLICY: &str = include_str!("seatbelt_base_policy.sbpl");
 const MACOS_SEATBELT_NETWORK_POLICY: &str = include_str!("seatbelt_network_policy.sbpl");
 const MACOS_RESTRICTED_READ_ONLY_PLATFORM_DEFAULTS: &str =
@@ -374,19 +377,26 @@ fn build_seatbelt_access_policy(
         for (excluded_index, excluded_subpath) in
             access_root.excluded_subpaths.into_iter().enumerate()
         {
-            let excluded_subpath =
-                normalize_path_for_sandbox(excluded_subpath.as_path()).unwrap_or(excluded_subpath);
+            let resolved_subpath = normalize_path_for_sandbox(excluded_subpath.as_path())
+                .unwrap_or_else(|| excluded_subpath.clone());
             let excluded_param = format!("{param_prefix}_{index}_EXCLUDED_{excluded_index}");
-            params.push((excluded_param.clone(), excluded_subpath.into_path_buf()));
-            // Exclude both the exact protected path and anything beneath it.
-            // `subpath` alone leaves a gap for first-time creation of the
-            // protected directory itself, such as `mkdir .ditfa`.
-            require_parts.push(format!(
-                "(require-not (literal (param \"{excluded_param}\")))"
-            ));
-            require_parts.push(format!(
-                "(require-not (subpath (param \"{excluded_param}\")))"
-            ));
+            let mut excluded_params = vec![(excluded_param.clone(), resolved_subpath.clone())];
+            if resolved_subpath != excluded_subpath {
+                // The named path is a symlink: protect the link as well as its target.
+                excluded_params.push((format!("{excluded_param}_LINK"), excluded_subpath));
+            }
+            for (excluded_param, excluded_subpath) in excluded_params {
+                // Exclude both the exact protected path and anything beneath it.
+                // `subpath` alone leaves a gap for first-time creation of the
+                // protected directory itself, such as `mkdir .ditfa`.
+                require_parts.push(format!(
+                    "(require-not (literal (param \"{excluded_param}\")))"
+                ));
+                require_parts.push(format!(
+                    "(require-not (subpath (param \"{excluded_param}\")))"
+                ));
+                params.push((excluded_param, excluded_subpath.into_path_buf()));
+            }
         }
         for metadata_name in access_root.protected_metadata_names {
             let regex =
@@ -412,7 +422,17 @@ fn seatbelt_protected_metadata_name_regex(root: &AbsolutePathBuf, name: &str) ->
         root.pop();
     }
     let root = regex_lite::escape(&root);
-    let name = regex_lite::escape(name);
+    // macOS volumes are case-insensitive by default, so `.GIT` is `.git`.
+    let name = name
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphabetic() {
+                format!("[{}{}]", ch.to_ascii_lowercase(), ch.to_ascii_uppercase())
+            } else {
+                regex_lite::escape(&ch.to_string())
+            }
+        })
+        .collect::<String>();
     if root == "/" {
         format!(r#"^/{name}(/.*)?$"#)
     } else {
@@ -444,8 +464,11 @@ fn build_seatbelt_unreadable_glob_policy(
 ) -> String {
     // Seatbelt does not understand the filesystem policy's glob syntax directly.
     // Convert each unreadable pattern into an anchored regex deny rule and apply
-    // it to both reads and unlink-style writes so a denied path cannot be probed
-    // through destructive filesystem operations.
+    // it to both reads and writes so a denied path cannot be probed or replaced.
+    // Also deny renaming the directories above the match, which would move the
+    // files past the pattern.
+    // shortcut: directories matched only through `**` can still be renamed,
+    // because denying that would block every directory delete in the project.
     let unreadable_globs = file_system_sandbox_policy.get_unreadable_globs_with_cwd(cwd);
     if unreadable_globs.is_empty() {
         return String::new();
@@ -453,19 +476,28 @@ fn build_seatbelt_unreadable_glob_policy(
 
     let mut policy_components = Vec::new();
     for pattern in unreadable_globs {
-        let mut regexes = BTreeSet::new();
-        if let Some(regex) = seatbelt_regex_for_unreadable_glob(&pattern) {
-            regexes.insert(regex);
-        }
-        if let Some(pattern) = canonicalize_glob_static_prefix_for_sandbox(&pattern)
-            && let Some(regex) = seatbelt_regex_for_unreadable_glob(&pattern)
-        {
-            regexes.insert(regex);
-        }
-        for regex in regexes {
+        let mut patterns = BTreeSet::from([pattern.clone()]);
+        patterns.extend(canonicalize_glob_static_prefix_for_sandbox(&pattern));
+        for pattern in patterns {
+            let Some(regex) = seatbelt_regex_for_unreadable_glob(&pattern) else {
+                continue;
+            };
             let regex = regex.replace('"', "\\\"");
             policy_components.push(format!(r#"(deny file-read* (regex #"{regex}"))"#));
-            policy_components.push(format!(r#"(deny file-write-unlink (regex #"{regex}"))"#));
+            policy_components.push(format!(r#"(deny file-write* (regex #"{regex}"))"#));
+            for ancestor in Path::new(&pattern).ancestors().skip(1) {
+                let ancestor = ancestor.to_string_lossy();
+                if ancestor.contains("**") {
+                    continue;
+                }
+                let Some(regex) = seatbelt_regex_for_glob(&ancestor, GlobMatch::Exact) else {
+                    continue;
+                };
+                let regex = regex.replace('"', "\\\"");
+                policy_components.push(format!(
+                    r#"(deny file-write-unlink (require-all (vnode-type DIRECTORY) (regex #"{regex}")))"#
+                ));
+            }
         }
     }
 
@@ -498,7 +530,17 @@ fn canonicalize_glob_static_prefix_for_sandbox(pattern: &str) -> Option<String> 
     (normalized_pattern != pattern).then_some(normalized_pattern)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GlobMatch {
+    Exact,
+    Subtree,
+}
+
 fn seatbelt_regex_for_unreadable_glob(pattern: &str) -> Option<String> {
+    seatbelt_regex_for_glob(pattern, GlobMatch::Subtree)
+}
+
+fn seatbelt_regex_for_glob(pattern: &str, glob_match: GlobMatch) -> Option<String> {
     if pattern.is_empty() {
         return None;
     }
@@ -506,7 +548,8 @@ fn seatbelt_regex_for_unreadable_glob(pattern: &str) -> Option<String> {
     // Translate the supported git-style glob subset into a Seatbelt regex:
     // `*` and `?` stay within one path component, `**/` can consume zero or
     // more components, and closed character classes remain character classes.
-    // A pattern with no glob metacharacters is treated as exact path plus subtree.
+    // A pattern with no glob metacharacters is treated as exact path plus subtree,
+    // unless an exact match is requested.
     let mut regex = String::from("^");
     let mut chars = pattern.chars().collect::<VecDeque<_>>();
     let mut saw_glob = false;
@@ -575,7 +618,7 @@ fn seatbelt_regex_for_unreadable_glob(pattern: &str) -> Option<String> {
         }
     }
 
-    if !saw_glob {
+    if !saw_glob && glob_match == GlobMatch::Subtree {
         regex.push_str("(/.*)?");
     }
     regex.push('$');
@@ -637,44 +680,46 @@ pub fn create_seatbelt_command_args(
 
     let unreadable_roots =
         file_system_sandbox_policy.get_unreadable_roots_with_cwd(sandbox_policy_cwd);
-    let (file_write_policy, file_write_dir_params) =
-        if file_system_sandbox_policy.has_full_disk_write_access() {
-            if unreadable_roots.is_empty() {
-                // Allegedly, this is more permissive than `(allow file-write*)`.
-                (
-                    r#"(allow file-write* (regex #"^/"))"#.to_string(),
-                    Vec::new(),
-                )
-            } else {
-                build_seatbelt_access_policy(
-                    "file-write*",
-                    "WRITABLE_ROOT",
-                    vec![SeatbeltAccessRoot {
-                        root: root_absolute_path(),
-                        excluded_subpaths: unreadable_roots.clone(),
-                        protected_metadata_names: Vec::new(),
-                    }],
-                )
-            }
-        } else {
-            build_seatbelt_access_policy(
-                "file-write*",
-                "WRITABLE_ROOT",
-                file_system_sandbox_policy
-                    .get_writable_roots_with_cwd(sandbox_policy_cwd)
-                    .into_iter()
-                    .map(|root| SeatbeltAccessRoot {
-                        protected_metadata_names: protected_metadata_names_for_writable_root(
-                            file_system_sandbox_policy,
-                            &root,
-                            sandbox_policy_cwd,
-                        ),
-                        root: root.root,
-                        excluded_subpaths: root.read_only_subpaths,
-                    })
-                    .collect(),
+    let mut write_guard_policy = String::new();
+    let mut write_guard_params = Vec::new();
+    let (file_write_policy, file_write_dir_params) = if file_system_sandbox_policy
+        .has_full_disk_write_access()
+    {
+        if unreadable_roots.is_empty() {
+            // Allegedly, this is more permissive than `(allow file-write*)`.
+            (
+                r#"(allow file-write* (regex #"^/"))"#.to_string(),
+                Vec::new(),
             )
-        };
+        } else {
+            let roots = write_guards::prepare_write_roots(vec![SeatbeltAccessRoot {
+                root: root_absolute_path(),
+                excluded_subpaths: unreadable_roots.clone(),
+                protected_metadata_names: Vec::new(),
+            }]);
+            (write_guard_policy, write_guard_params) =
+                write_guards::build_write_guard_policy(&roots);
+            build_seatbelt_access_policy("file-write*", "WRITABLE_ROOT", roots)
+        }
+    } else {
+        let roots = write_guards::prepare_write_roots(
+            file_system_sandbox_policy
+                .get_writable_roots_with_cwd(sandbox_policy_cwd)
+                .into_iter()
+                .map(|root| SeatbeltAccessRoot {
+                    protected_metadata_names: protected_metadata_names_for_writable_root(
+                        file_system_sandbox_policy,
+                        &root,
+                        sandbox_policy_cwd,
+                    ),
+                    root: root.root,
+                    excluded_subpaths: root.read_only_subpaths,
+                })
+                .collect(),
+        );
+        (write_guard_policy, write_guard_params) = write_guards::build_write_guard_policy(&roots);
+        build_seatbelt_access_policy("file-write*", "WRITABLE_ROOT", roots)
+    };
 
     let (file_read_policy, file_read_dir_params) =
         if file_system_sandbox_policy.has_full_disk_read_access() {
@@ -742,11 +787,19 @@ pub fn create_seatbelt_command_args(
         MACOS_SEATBELT_BASE_POLICY.to_string(),
         file_read_policy,
         file_write_policy,
-        deny_read_policy,
         network_policy,
     ];
     if include_platform_defaults {
         policy_sections.push(MACOS_RESTRICTED_READ_ONLY_PLATFORM_DEFAULTS.to_string());
+    }
+    // Keep the denies after every allow, because the last matching rule wins.
+    policy_sections.push("(deny mach-lookup (xpc-service-name-prefix \"\"))".to_string());
+    policy_sections.push(deny_read_policy);
+    policy_sections.push(write_guard_policy);
+    if !file_system_sandbox_policy.has_full_disk_write_access() {
+        // F_MAKECOMPRESSED (80) and F_TRANSFEREXTENTS (110) change a file through a
+        // read-only descriptor, past both `(deny default)` and the `file-write*` rules.
+        policy_sections.push("(deny system-fcntl (fcntl-command 80 110))".to_string());
     }
 
     let full_policy = policy_sections.join("\n");
@@ -754,6 +807,7 @@ pub fn create_seatbelt_command_args(
     let dir_params = [
         file_read_dir_params,
         file_write_dir_params,
+        write_guard_params,
         unix_socket_dir_params(&proxy),
     ]
     .concat();
@@ -773,3 +827,7 @@ pub fn create_seatbelt_command_args(
 #[cfg(test)]
 #[path = "seatbelt_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "seatbelt_write_guards_tests.rs"]
+mod write_guards_tests;

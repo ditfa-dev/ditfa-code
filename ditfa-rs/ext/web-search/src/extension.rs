@@ -20,9 +20,11 @@ use ditfa_extension_api::ToolContributor;
 use ditfa_login::AuthManager;
 use ditfa_model_provider::create_model_provider;
 use ditfa_model_provider_info::ModelProviderInfo;
+use ditfa_model_provider_info::WireApi;
 use ditfa_protocol::config_types::WebSearchContextSize;
 use ditfa_protocol::config_types::WebSearchMode;
 
+use crate::schema::CommandSet;
 use crate::tool::WebSearchTool;
 
 #[derive(Clone)]
@@ -136,6 +138,10 @@ impl ToolContributor for WebSearchExtension {
                 Some(self.auth_manager.clone()),
             ),
             settings: config.settings.clone(),
+            commands: match config.provider.wire_api {
+                WireApi::Chat => CommandSet::Basic,
+                WireApi::Responses => CommandSet::All,
+            },
             originator: thread_store
                 .get::<ThreadOriginator>()
                 .map(|originator| originator.0.clone()),

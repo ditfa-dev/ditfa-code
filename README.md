@@ -1,14 +1,14 @@
-![Ditfa Code CLI — an AI coding agent for your terminal](.github/assets/cli-banner.png)
+![Ditfa Code: an AI coding agent for your terminal](.github/assets/banner.svg)
 
-# Ditfa Code CLI
+# Ditfa Code
 
-**An AI coding agent for your terminal, built in Rust.** Read a codebase, make reviewable edits and run commands with configurable sandbox and approval controls. Choose Ditfa, another supported model provider, or a local model.
+**An AI coding agent for your terminal, built in Rust.** This repository holds the Ditfa Code CLI and the engine behind the [editor extension](https://github.com/ditfa-dev/ditfa-code-extension). Read a codebase, make reviewable edits and run commands with configurable sandbox and approval controls. Choose Ditfa, another supported model provider, or a local model.
 
-[![CI](https://github.com/ditfa-dev/ditfa-code-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/ditfa-dev/ditfa-code-cli/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/ditfa-dev/ditfa-code-cli?color=558ebd)](https://github.com/ditfa-dev/ditfa-code-cli/releases/latest)
+[![CI](https://github.com/ditfa-dev/ditfa-code/actions/workflows/ci.yml/badge.svg)](https://github.com/ditfa-dev/ditfa-code/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ditfa-dev/ditfa-code?color=558ebd)](https://github.com/ditfa-dev/ditfa-code/releases/latest)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-558ebd)](LICENSE)
 
-[Website](https://ditfa.com) · [Downloads](https://ditfa.com/downloads#terminal) · [Getting started](docs/getting-started.md) · [Model providers](PROVIDERS.md) · [Discussions](https://github.com/ditfa-dev/ditfa-code-cli/discussions)
+[Website](https://ditfa.com) · [Downloads](https://ditfa.com/downloads#terminal) · [Getting started](docs/getting-started.md) · [Model providers](PROVIDERS.md) · [Discussions](https://github.com/ditfa-dev/ditfa-code/discussions)
 
 ## Install
 
@@ -17,7 +17,7 @@
 Download the installer, review it, then run it:
 
 ```sh
-curl -fsSL https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.sh -o install.sh
+curl -fsSL https://github.com/ditfa-dev/ditfa-code/releases/latest/download/install.sh -o install.sh
 # Review install.sh before running it.
 sh install.sh
 ditfa --version
@@ -26,7 +26,7 @@ ditfa --version
 ### Windows PowerShell
 
 ```powershell
-Invoke-WebRequest https://github.com/ditfa-dev/ditfa-code-cli/releases/latest/download/install.ps1 -OutFile install.ps1
+Invoke-WebRequest https://github.com/ditfa-dev/ditfa-code/releases/latest/download/install.ps1 -OutFile install.ps1
 # Review install.ps1 before running it.
 & .\install.ps1
 ditfa --version
@@ -37,25 +37,31 @@ ditfa --version
 With Node.js 18 or newer, on any supported platform:
 
 ```sh
-npm install -g @ditfa/cli
+npm install -g @ditfa/code
 ditfa --version
 ```
 
+If you installed `@ditfa/cli` before, remove it first: `npm uninstall -g @ditfa/cli`.
+
 ### Manual download
 
-Download an archive and `SHA256SUMS` from the [latest release](https://github.com/ditfa-dev/ditfa-code-cli/releases/latest). Builds are available for macOS, Linux and Windows on x64 and arm64; availability can vary by release. The native installers verify the archive checksum. See [installation details](docs/install.md) for building from source.
+Download an archive and `SHA256SUMS` from the [latest release](https://github.com/ditfa-dev/ditfa-code/releases/latest). Builds are available for macOS, Linux and Windows on x64 and arm64; availability can vary by release. The native installers verify the archive checksum. See [installation details](docs/install.md) for building from source.
 
 ## Start your first task
 
-Create a key at [chat.ditfa.com/api-keys](https://chat.ditfa.com/api-keys), set it in your shell and open a project:
+Open a project and sign in with your Ditfa account (Plus, Pro or Premium):
 
 ```sh
-export DITFA_API_KEY="your-ditfa-api-key"
 cd my-project
 ditfa
 ```
 
-In PowerShell, use `$env:DITFA_API_KEY = "your-ditfa-api-key"`. Keep your key out of source control. With a Ditfa key configured and no provider override, the CLI selects an available model for your account.
+The first run offers two ways to connect:
+
+- **Sign in with Ditfa:** confirm a one-time code in the browser. `ditfa login` does the same from the shell.
+- **Use an API key:** paste a key from [chat.ditfa.com/api-keys](https://chat.ditfa.com/api-keys), or set `DITFA_API_KEY` for CI and scripts. It overrides the key saved by sign-in. Keep keys out of source control.
+
+Ditfa then uses your plan's default model; `/model` lists every model your plan includes.
 
 Try: **“Explain this project and suggest a small improvement.”** Review the proposed edits and command approvals before accepting changes.
 
@@ -64,6 +70,18 @@ For a task from a script:
 ```sh
 ditfa exec "add unit tests for the parser and make them pass"
 ```
+
+## Use your Ditfa models in other coding apps
+
+With one of these apps installed, open it on your Ditfa account for a single session:
+
+```sh
+ditfa codex
+ditfa claude
+ditfa agy
+```
+
+Everything after the app's name goes to the app, so `ditfa claude -c` continues its last conversation. The app's saved settings stay as they are, and usage counts on your Ditfa plan.
 
 ## Choose how you work
 
@@ -76,7 +94,7 @@ ditfa exec "add unit tests for the parser and make them pass"
 | Persistent sessions | Continue earlier work with `ditfa resume`. |
 | MCP and skills | Connect tools through Model Context Protocol and add reusable workflows and `AGENTS.md` instructions. |
 | Automation | Use `ditfa exec`, JSON output and output schemas in scripts. |
-| Editor integration | Explore the [VS Code extension](ditfa-vscode) and [SDKs](sdk). |
+| Editor integration | Use the [extension for VS Code, Cursor and Windsurf](https://github.com/ditfa-dev/ditfa-code-extension) or the [SDKs](sdk). |
 
 ### Bring a model provider
 
@@ -108,8 +126,8 @@ Provider and model support depend on the endpoint and account you use. See [PROV
 Install Rust through rustup; the repository pins its toolchain in `ditfa-rs/rust-toolchain.toml`.
 
 ```sh
-git clone https://github.com/ditfa-dev/ditfa-code-cli.git
-cd ditfa-code-cli/ditfa-rs
+git clone https://github.com/ditfa-dev/ditfa-code.git
+cd ditfa-code/ditfa-rs
 cargo build --release --bin ditfa
 ./target/release/ditfa --version
 ```
@@ -118,11 +136,11 @@ The Rust workspace is large. Use `cargo build -j 2` to limit parallel compilatio
 
 ## Help and feedback
 
-- **Questions and ideas:** [GitHub Discussions](https://github.com/ditfa-dev/ditfa-code-cli/discussions).
-- **Reproducible bugs:** [open an issue](https://github.com/ditfa-dev/ditfa-code-cli/issues/new/choose), including your version, operating system and reproduction steps. Remove keys, private code and personal information from logs.
-- **Security vulnerabilities:** use [private reporting](https://github.com/ditfa-dev/ditfa-code-cli/security/advisories/new), as described in [SECURITY.md](SECURITY.md).
+- **Questions and ideas:** [GitHub Discussions](https://github.com/ditfa-dev/ditfa-code/discussions).
+- **Reproducible bugs:** [open an issue](https://github.com/ditfa-dev/ditfa-code/issues/new/choose), including your version, operating system and reproduction steps. Remove keys, private code and personal information from logs.
+- **Security vulnerabilities:** use [private reporting](https://github.com/ditfa-dev/ditfa-code/security/advisories/new), as described in [SECURITY.md](SECURITY.md).
 - **Desktop downloads:** visit [ditfa-releases](https://github.com/ditfa-dev/ditfa-releases).
 
 ## License and attribution
 
-Ditfa Code CLI is licensed under [Apache-2.0](LICENSE). It is derived from an Apache-2.0 project by OpenAI. See [NOTICE](NOTICE) for attribution. Third-party model names and trademarks belong to their respective owners.
+Ditfa Code is licensed under [Apache-2.0](LICENSE). It is derived from an Apache-2.0 project by OpenAI. See [NOTICE](NOTICE) for attribution. Third-party model names and trademarks belong to their respective owners.

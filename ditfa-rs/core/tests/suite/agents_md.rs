@@ -253,6 +253,51 @@ async fn configured_fallback_is_used_when_agents_candidate_is_directory() -> Res
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_fallback_paths_do_not_prevent_loading_valid_filenames() -> Result<()> {
+    let server = start_mock_server().await;
+    let response_mock = mount_sse_once(
+        &server,
+        sse(vec![ev_response_created("resp1"), ev_completed("resp1")]),
+    )
+    .await;
+    let test = test_ditfa()
+        .with_config(|config| {
+            config.project_doc_fallback_filenames =
+                [".", "..", "nested/WORKFLOW.md", "WORKFLOW.md"]
+                    .map(str::to_owned)
+                    .to_vec();
+        })
+        .with_workspace_setup(|cwd, fs| async move {
+            let nested = PathUri::from_host_native_path(cwd.join("nested"))?;
+            fs.create_directory(
+                &nested,
+                CreateDirectoryOptions { recursive: false },
+                /*sandbox*/ None,
+            )
+            .await?;
+            for (path, contents) in [
+                (nested.join("WORKFLOW.md")?, b"nested instructions".to_vec()),
+                (
+                    PathUri::from_host_native_path(cwd.join("WORKFLOW.md"))?,
+                    b"local instructions".to_vec(),
+                ),
+            ] {
+                fs.write_file(&path, contents, /*sandbox*/ None).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        })
+        .build_with_auto_env(&server)
+        .await?;
+    test.submit_turn("hello").await?;
+
+    assert_single_instruction_fragment(
+        &response_mock.single_request(),
+        &expected_instruction_fragment(&test.config.cwd, "local instructions"),
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agents_docs_are_concatenated_from_project_root_to_cwd() -> Result<()> {
     let instructions = agents_instructions(
         test_ditfa()

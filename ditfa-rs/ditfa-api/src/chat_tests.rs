@@ -35,6 +35,10 @@ fn request(input: Vec<ResponseItem>, tools: Value) -> ResponsesApiRequest {
     }
 }
 
+fn build(input: Vec<ResponseItem>, tools: Value, replay_reasoning: bool) -> (Value, ChatToolMap) {
+    build_chat_request(&request(input, tools), replay_reasoning).expect("chat request")
+}
+
 fn tools() -> Value {
     json!([
         {
@@ -112,7 +116,7 @@ fn builds_messages_tools_and_options() {
             "output": "Done",
         })),
     ];
-    let (body, tool_map) = build_chat_request(&request(input, tools())).expect("chat request");
+    let (body, tool_map) = build(input, tools(), /*replay_reasoning*/ false);
 
     assert_eq!(
         body["messages"],
@@ -206,7 +210,8 @@ fn omits_tools_and_maps_reasoning_and_schema() {
         }),
     });
 
-    let (body, _) = build_chat_request(&chat_request).expect("chat request");
+    let (body, _) =
+        build_chat_request(&chat_request, /*replay_reasoning*/ false).expect("chat request");
     assert!(body.get("tools").is_none());
     assert!(body.get("parallel_tool_calls").is_none());
     assert_eq!(body["reasoning_effort"], "high");
@@ -216,6 +221,42 @@ fn omits_tools_and_maps_reasoning_and_schema() {
             "type": "json_schema",
             "json_schema": { "name": "answer", "schema": { "type": "object" }, "strict": true },
         })
+    );
+}
+
+#[test]
+fn freeform_tools_are_described_as_functions() {
+    let (body, _) = build(
+        Vec::new(),
+        json!([{
+            "type": "custom",
+            "name": "apply_patch",
+            // Same text as `create_apply_patch_freeform_tool` in ditfa-core.
+            "description": "The `apply_patch` tool can be used to edit files. This is a FREEFORM tool, so do not wrap the patch in JSON.",
+            "format": { "type": "grammar", "syntax": "lark", "definition": "start: patch" },
+        }]),
+        /*replay_reasoning*/ false,
+    );
+    assert_eq!(
+        body["tools"],
+        json!([{
+            "type": "function",
+            "function": {
+                "name": "apply_patch",
+                "description": "The `apply_patch` tool can be used to edit files.\n\nPass the raw tool input as the `input` string argument.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "input": {
+                            "type": "string",
+                            "description": "The complete raw input for this tool, exactly as the tool expects it. It must match this grammar:\nstart: patch",
+                        },
+                    },
+                    "required": ["input"],
+                    "additionalProperties": false,
+                },
+            },
+        }])
     );
 }
 
@@ -237,7 +278,7 @@ fn tool_output_images_follow_as_user_message() {
             ],
         })),
     ];
-    let (body, _) = build_chat_request(&request(input, json!([]))).expect("chat request");
+    let (body, _) = build(input, json!([]), /*replay_reasoning*/ false);
     let messages = body["messages"].as_array().expect("messages");
     assert_eq!(messages[2]["role"], "tool");
     assert_eq!(messages[2]["content"], "screenshot");
@@ -368,7 +409,7 @@ async fn streams_reasoning_text_and_usage() {
 
 #[tokio::test]
 async fn assembles_streamed_tool_calls() {
-    let (_, tool_map) = build_chat_request(&request(Vec::new(), tools())).expect("chat request");
+    let (_, tool_map) = build(Vec::new(), tools(), /*replay_reasoning*/ false);
     let events = ok_events(
         collect(
             &[
@@ -437,6 +478,156 @@ async fn assembles_streamed_tool_calls() {
         events.last(),
         Some(ResponseEvent::Completed { .. })
     ));
+}
+
+fn user(text: &str) -> ResponseItem {
+    item(json!({
+        "type": "message",
+        "role": "user",
+        "content": [{ "type": "input_text", "text": text }],
+    }))
+}
+
+fn reasoning(text: &str) -> ResponseItem {
+    reasoning_item("rs_test", text).expect("reasoning item")
+}
+
+fn shell_call(call_id: &str) -> ResponseItem {
+    item(json!({
+        "type": "function_call",
+        "name": "shell",
+        "arguments": "{}",
+        "call_id": call_id,
+    }))
+}
+
+fn output(call_id: &str, output: Value) -> ResponseItem {
+    item(json!({ "type": "function_call_output", "call_id": call_id, "output": output }))
+}
+
+#[tokio::test]
+async fn streamed_reasoning_and_patch_return_in_the_next_request() {
+    let patch = "*** Begin Patch\n*** Update File: src/a b.rs\n@@\n-let s = \"x\\n\";\n+let s = \"é\";\n*** End Patch";
+    let arguments = json!({ "input": patch }).to_string();
+    let (head, tail) = arguments.split_at(30);
+    let frames = [
+        json!({ "id": "c1", "choices": [{ "delta": { "reasoning_content": "Rename " } }] }),
+        json!({ "id": "c1", "choices": [{ "delta": { "reasoning_content": "it." } }] }),
+        json!({ "id": "c1", "choices": [{ "delta": { "content": "Editing." } }] }),
+        json!({ "id": "c1", "choices": [{ "delta": { "tool_calls": [{
+            "index": 0, "id": "call_p", "function": { "name": "apply_patch", "arguments": head },
+        }] } }] }),
+        json!({ "id": "c1", "choices": [{ "delta": { "tool_calls": [{
+            "index": 0, "function": { "arguments": tail },
+        }] }, "finish_reason": "tool_calls" }] }),
+    ]
+    .map(|frame| frame.to_string());
+    let frames: Vec<&str> = frames.iter().map(String::as_str).collect();
+    let (_, tool_map) = build(Vec::new(), tools(), /*replay_reasoning*/ false);
+    // The items the core records from this response.
+    let recorded: Vec<ResponseItem> = ok_events(collect(&frames, tool_map).await)
+        .into_iter()
+        .filter_map(|event| match event {
+            ResponseEvent::OutputItemDone(item) => Some(item),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        recorded.last(),
+        Some(&item(json!({
+            "type": "custom_tool_call",
+            "call_id": "call_p",
+            "name": "apply_patch",
+            "input": patch,
+        })))
+    );
+
+    let mut history = vec![user("Rename it")];
+    history.extend(recorded);
+    history.push(item(json!({
+        "type": "custom_tool_call_output",
+        "call_id": "call_p",
+        "output": "Done",
+    })));
+    for replay_reasoning in [false, true] {
+        let (body, _) = build(history.clone(), tools(), replay_reasoning);
+        let mut expected = json!([
+            { "role": "system", "content": "You are a coding agent." },
+            { "role": "user", "content": "Rename it" },
+            {
+                "role": "assistant",
+                "content": "Editing.",
+                "tool_calls": [{
+                    "id": "call_p",
+                    "type": "function",
+                    "function": { "name": "apply_patch", "arguments": arguments },
+                }],
+            },
+            { "role": "tool", "tool_call_id": "call_p", "content": "Done" },
+        ]);
+        if replay_reasoning {
+            expected[2]["reasoning_content"] = "Rename it.".into();
+        }
+        assert_eq!(body["messages"], expected);
+    }
+}
+
+#[test]
+fn each_request_extends_the_messages_of_the_previous_one() {
+    let image = json!([{ "type": "input_image", "image_url": "data:image/png;base64,AAAA" }]);
+    let answer = message_item("msg_1", "All done.").expect("message item");
+    // Items added before each request: a tool loop, a user message sent mid-turn, a next turn.
+    let steps = [
+        vec![user("Fix the bug")],
+        vec![
+            reasoning("Look first."),
+            shell_call("call_1"),
+            shell_call("call_2"),
+            output("call_1", json!("src")),
+            output("call_2", image),
+        ],
+        vec![
+            reasoning("Now read."),
+            shell_call("call_3"),
+            output("call_3", json!("text")),
+            user("Also add a test"),
+        ],
+        vec![reasoning("Finished."), answer, user("Thanks, continue")],
+        vec![shell_call("call_4"), output("call_4", json!("ok"))],
+    ];
+    for replay_reasoning in [false, true] {
+        let mut history = Vec::new();
+        let mut previous: Vec<Value> = Vec::new();
+        for step in &steps {
+            history.extend(step.iter().cloned());
+            let (body, _) = build(history.clone(), tools(), replay_reasoning);
+            let messages = body["messages"].as_array().expect("messages").clone();
+            assert!(messages.len() > previous.len());
+            assert_eq!(messages[..previous.len()], previous[..]);
+            previous = messages;
+        }
+        // Only messages with tool calls carry reasoning, and only their own.
+        let replayed: Vec<&str> = previous
+            .iter()
+            .filter_map(|message| message.get("reasoning_content")?.as_str())
+            .collect();
+        let expected: &[&str] = if replay_reasoning {
+            &["Look first.", "Now read."]
+        } else {
+            &[]
+        };
+        assert_eq!(replayed, expected);
+    }
+}
+
+#[test]
+fn replayed_reasoning_is_capped_on_a_char_boundary() {
+    // Two-byte characters behind one ASCII byte put the cut inside a character.
+    let text = format!("{}z", "é".repeat(MAX_REPLAYED_REASONING_BYTES));
+    let history = vec![reasoning(&text), shell_call("call_1")];
+    let (body, _) = build(history, tools(), /*replay_reasoning*/ true);
+    let expected = format!("{}z", "é".repeat(MAX_REPLAYED_REASONING_BYTES / 2 - 1));
+    assert_eq!(body["messages"][1]["reasoning_content"], expected);
 }
 
 #[tokio::test]

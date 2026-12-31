@@ -24,6 +24,8 @@ use tracing::error;
 use tracing::info;
 
 const MODEL_CACHE_FILE: &str = "models_cache.json";
+/// Model name that asks for the account's default model.
+const AUTO_MODEL: &str = "auto";
 const DEFAULT_MODEL_CACHE_TTL: Duration = Duration::from_secs(300);
 
 /// Remote endpoint used by the OpenAI-compatible model manager.
@@ -37,6 +39,13 @@ pub trait ModelsEndpointClient: fmt::Debug + Send + Sync {
 
     /// Returns whether the currently resolved auth can use Ditfa backend-only models.
     fn uses_ditfa_backend(&self) -> ModelsEndpointFuture<'_, bool>;
+
+    /// Provider id when the listing is the complete set of models the account
+    /// can use (hosted providers such as Ditfa), so the bundled catalog must
+    /// not be mixed in. `None` keeps the OpenAI behavior.
+    fn catalog_provider(&self) -> Option<&'static str> {
+        None
+    }
 
     /// Fetches the latest remote model catalog and optional ETag.
     fn list_models<'a>(
@@ -234,7 +243,12 @@ impl OpenAiModelsManager {
         endpoint_client: Arc<dyn ModelsEndpointClient>,
         auth_manager: Option<Arc<AuthManager>>,
     ) -> Self {
-        let cache_path = ditfa_home.join(MODEL_CACHE_FILE);
+        // Hosted catalogs get their own cache so switching providers never
+        // shows another provider's models.
+        let cache_path = match endpoint_client.catalog_provider() {
+            Some(provider) => ditfa_home.join(format!("models_cache_{provider}.json")),
+            None => ditfa_home.join(MODEL_CACHE_FILE),
+        };
         Self::new_with_cache_manager(
             Some(ModelsCacheManager::new(cache_path, DEFAULT_MODEL_CACHE_TTL)),
             endpoint_client,
@@ -255,7 +269,11 @@ impl OpenAiModelsManager {
         endpoint_client: Arc<dyn ModelsEndpointClient>,
         auth_manager: Option<Arc<AuthManager>>,
     ) -> Self {
-        let remote_models = load_remote_models_from_file().unwrap_or_default();
+        let remote_models = if endpoint_client.catalog_provider().is_some() {
+            Vec::new()
+        } else {
+            load_remote_models_from_file().unwrap_or_default()
+        };
         Self {
             remote_models: RwLock::new(remote_models),
             etag: RwLock::new(None),
@@ -277,6 +295,46 @@ impl StaticModelsManager {
 }
 
 impl ModelsManager for OpenAiModelsManager {
+    fn get_default_model<'a>(
+        &'a self,
+        model: &'a Option<String>,
+        allow_provider_model_fallback: bool,
+        refresh_strategy: RefreshStrategy,
+        http_client_factory: HttpClientFactory,
+    ) -> ModelsManagerFuture<'a, String> {
+        Box::pin(
+            async move {
+                // `auto` on a hosted catalog means "the account's default model".
+                let wants_default = match model.as_deref() {
+                    None => true,
+                    Some(model) => {
+                        self.endpoint_client.catalog_provider().is_some()
+                            && model.eq_ignore_ascii_case(AUTO_MODEL)
+                    }
+                };
+                if !wants_default {
+                    return model.clone().unwrap_or_default();
+                }
+                let default = default_model_from_available(
+                    self.list_models(refresh_strategy, http_client_factory)
+                        .await,
+                );
+                match (default.is_empty(), model) {
+                    // Offline or not signed in yet: keep `auto` so the request
+                    // still resolves a model on the server side.
+                    (true, Some(model)) => model.clone(),
+                    _ => default,
+                }
+            }
+            .instrument(tracing::info_span!(
+                "get_default_model",
+                model.provided = model.is_some(),
+                allow_provider_model_fallback,
+                refresh_strategy = %refresh_strategy
+            )),
+        )
+    }
+
     fn raw_model_catalog(
         &self,
         refresh_strategy: RefreshStrategy,
@@ -411,7 +469,9 @@ impl OpenAiModelsManager {
     }
 
     async fn should_refresh_models(&self) -> bool {
-        self.endpoint_client.uses_ditfa_backend().await || self.endpoint_client.has_command_auth()
+        self.endpoint_client.catalog_provider().is_some()
+            || self.endpoint_client.uses_ditfa_backend().await
+            || self.endpoint_client.has_command_auth()
     }
 
     async fn get_etag(&self) -> Option<String> {
@@ -431,7 +491,7 @@ impl OpenAiModelsManager {
                     .auth_mode()
                     .is_some_and(AuthMode::has_chatgpt_account)
             });
-        if should_use_remote_models_only {
+        if should_use_remote_models_only || self.endpoint_client.catalog_provider().is_some() {
             *self.remote_models.write().await = models;
             return;
         }

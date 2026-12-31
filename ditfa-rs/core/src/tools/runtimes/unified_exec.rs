@@ -172,7 +172,22 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
         req: &'b UnifiedExecRequest,
         ctx: ApprovalCtx<'b>,
     ) -> BoxFuture<'b, ReviewDecision> {
-        let keys = self.approval_keys(req);
+        let (sandbox_permissions, additional_permissions) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
+        let approval_id = ctx.command_approval_id();
+        // A cached command approval says nothing about a specific network destination.
+        let keys = if ctx.network_approval_context.is_some() {
+            Vec::new()
+        } else {
+            self.approval_keys(req)
+                .into_iter()
+                .map(|key| UnifiedExecApprovalKey {
+                    sandbox_permissions,
+                    additional_permissions: additional_permissions.clone(),
+                    ..key
+                })
+                .collect()
+        };
         let session = ctx.session;
         let turn = ctx.turn;
         let call_id = ctx.call_id.to_string();
@@ -198,7 +213,7 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
                     .request_command_approval(
                         turn,
                         call_id,
-                        /*approval_id*/ None,
+                        approval_id,
                         environment_id,
                         command,
                         native_cwd,
@@ -207,7 +222,7 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
                         req.exec_approval_requirement
                             .proposed_execpolicy_amendment()
                             .cloned(),
-                        req.additional_permissions.clone(),
+                        additional_permissions,
                         available_decisions,
                     )
                     .await
@@ -221,13 +236,15 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
         req: &UnifiedExecRequest,
         ctx: &ApprovalCtx<'_>,
     ) -> std::io::Result<ApprovalAction> {
+        let (sandbox_permissions, additional_permissions) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
         Ok(ApprovalAction::ExecCommand {
             id: ctx.call_id.to_string(),
             environment_id: req.turn_environment.environment_id.clone(),
             command: req.command.clone(),
             cwd: req.cwd.clone(),
-            sandbox_permissions: req.sandbox_permissions,
-            additional_permissions: req.additional_permissions.clone(),
+            sandbox_permissions,
+            additional_permissions,
             justification: req.justification.clone(),
             tty: req.tty,
         })
@@ -243,11 +260,14 @@ impl Approvable<UnifiedExecRequest> for UnifiedExecRuntime<'_> {
     fn permission_request_payload(
         &self,
         req: &UnifiedExecRequest,
+        ctx: &ApprovalCtx<'_>,
     ) -> Option<PermissionRequestPayload> {
-        Some(PermissionRequestPayload::bash(
-            req.hook_command.clone(),
-            req.justification.clone(),
-        ))
+        let (sandbox_permissions, _) =
+            ctx.reviewed_permissions(req.sandbox_permissions, req.additional_permissions.as_ref());
+        Some(
+            PermissionRequestPayload::bash(req.hook_command.clone(), req.justification.clone())
+                .with_sandbox_permissions(sandbox_permissions),
+        )
     }
 
     fn sandbox_permissions(&self, req: &UnifiedExecRequest) -> SandboxPermissions {

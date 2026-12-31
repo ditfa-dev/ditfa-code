@@ -70,7 +70,12 @@ fn seatbelt_protected_metadata_name_requirements(root: &Path) -> String {
     PROTECTED_METADATA_PATH_NAMES
         .iter()
         .map(|name| {
-            let name = regex_lite::escape(name);
+            let name = match *name {
+                ".git" => r"\.[gG][iI][tT]",
+                ".agents" => r"\.[aA][gG][eE][nN][tT][sS]",
+                ".ditfa" => r"\.[dD][iI][tT][fF][aA]",
+                name => panic!("add the case-insensitive pattern for {name}"),
+            };
             if root == "/" {
                 format!(r#"(require-not (regex #"^/{name}(/.*)?$"))"#)
             } else {

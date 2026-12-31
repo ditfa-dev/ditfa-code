@@ -352,3 +352,25 @@ fn map_api_error_extracts_identity_auth_details_from_headers() {
     );
     assert_eq!(err.identity_error_code.as_deref(), Some("token_expired"));
 }
+
+#[test]
+fn map_api_error_tells_a_used_up_quota_from_a_busy_model() {
+    let map_429 = |body: serde_json::Value| {
+        map_api_error(ApiError::Transport(TransportError::Http {
+            status: http::StatusCode::TOO_MANY_REQUESTS,
+            url: Some("http://example.com/v1/chat/completions".to_string()),
+            headers: None,
+            body: Some(body.to_string()),
+        }))
+    };
+
+    let quota = map_429(serde_json::json!({
+        "error": { "type": "insufficient_quota", "code": "insufficient_quota" }
+    }));
+    let busy = map_429(serde_json::json!({
+        "error": { "type": "rate_limit_error", "code": "model_overloaded" }
+    }));
+
+    assert!(matches!(quota, DitfaErr::QuotaExceeded), "got {quota:?}");
+    assert!(matches!(busy, DitfaErr::RetryLimit(_)), "got {busy:?}");
+}

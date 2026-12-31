@@ -48,7 +48,7 @@ pub const AMAZON_BEDROCK_DEFAULT_BASE_URL: &str =
 const AMAZON_BEDROCK_MANTLE_CLIENT_AGENT_HEADER: &str = "x-amzn-mantle-client-agent";
 const AMAZON_BEDROCK_MANTLE_CLIENT_AGENT_VALUE: &str = "ditfa";
 pub const LEGACY_OLLAMA_CHAT_PROVIDER_ID: &str = "ollama-chat";
-pub const OLLAMA_CHAT_PROVIDER_REMOVED_ERROR: &str = "`ollama-chat` is no longer supported.\nHow to fix: replace `ollama-chat` with `ollama` in `model_provider`, `oss_provider`, or `--local-provider`.\nMore info: https://github.com/ditfa-dev/ditfa-code-cli/discussions";
+pub const OLLAMA_CHAT_PROVIDER_REMOVED_ERROR: &str = "`ollama-chat` is no longer supported.\nHow to fix: replace `ollama-chat` with `ollama` in `model_provider`, `oss_provider`, or `--local-provider`.\nMore info: https://github.com/ditfa-dev/ditfa-code/discussions";
 
 /// Wire protocol that the provider speaks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, JsonSchema)]
@@ -291,15 +291,17 @@ impl ModelProviderInfo {
     pub fn api_key(&self) -> DitfaResult<Option<String>> {
         match &self.env_key {
             Some(env_key) => {
-                let api_key = std::env::var(env_key)
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-                    .ok_or_else(|| {
-                        DitfaErr::EnvVar(EnvVarError {
-                            var: env_key.clone(),
-                            instructions: self.env_key_instructions.clone(),
-                        })
-                    })?;
+                let api_key = std::env::var(env_key).ok().filter(|v| !v.trim().is_empty());
+                // Providers with a stored login fall back to it when the variable is unset.
+                if api_key.is_none() && self.requires_openai_auth {
+                    return Ok(None);
+                }
+                let api_key = api_key.ok_or_else(|| {
+                    DitfaErr::EnvVar(EnvVarError {
+                        var: env_key.clone(),
+                        instructions: self.env_key_instructions.clone(),
+                    })
+                })?;
                 Ok(Some(api_key))
             }
             None => Ok(None),
@@ -410,6 +412,10 @@ impl ModelProviderInfo {
         self.name == OPENAI_PROVIDER_NAME
     }
 
+    pub fn is_ditfa(&self) -> bool {
+        self.name == DITFA_PROVIDER_NAME
+    }
+
     pub fn uses_openai_actor_authorization(&self) -> bool {
         !self.requires_openai_auth
             && self.http_headers.as_ref().is_some_and(|headers| {
@@ -440,7 +446,15 @@ pub const LMSTUDIO_OSS_PROVIDER_ID: &str = "lmstudio";
 pub const OLLAMA_OSS_PROVIDER_ID: &str = "ollama";
 
 pub const DITFA_PROVIDER_ID: &str = "ditfa";
+const DITFA_PROVIDER_NAME: &str = "Ditfa";
+/// Origin of the Ditfa API (device sign-in lives under `/api/cli`).
+pub const DITFA_API_ORIGIN: &str = "https://api.ditfa.com";
+/// OpenAI-compatible Chat Completions API of Ditfa.
 pub const DITFA_API_BASE_URL: &str = "https://api.ditfa.com/api/v1";
+/// The Ditfa chat app, where users manage their account and API keys.
+pub const DITFA_WEB_URL: &str = "https://chat.ditfa.com";
+/// Header that identifies native Ditfa clients to the API.
+pub const DITFA_CLIENT_HEADER: &str = "X-Ditfa-Client";
 /// Environment variable holding a Ditfa API key (`dt-…`).
 pub const DITFA_PROVIDER_ENV_KEY: &str = "DITFA_API_KEY";
 /// Model name that asks the client to pick the first model the account can use.
@@ -450,16 +464,30 @@ pub const GEMINI_PROVIDER_ID: &str = "gemini";
 pub const OPENROUTER_PROVIDER_ID: &str = "openrouter";
 pub const DEEPSEEK_PROVIDER_ID: &str = "deepseek";
 
-/// Provider used when the config names none: Ditfa when a Ditfa API key is in
-/// the environment, OpenAI otherwise.
+/// Provider used when the config names none.
 pub fn default_model_provider_id() -> &'static str {
-    let has_ditfa_key = std::env::var(DITFA_PROVIDER_ENV_KEY)
-        .ok()
-        .is_some_and(|value| value.trim().starts_with("dt-"));
-    if has_ditfa_key {
-        DITFA_PROVIDER_ID
-    } else {
-        OPENAI_PROVIDER_ID
+    DITFA_PROVIDER_ID
+}
+
+/// The built-in Ditfa provider.
+///
+/// It authenticates with `DITFA_API_KEY` when that is set, and otherwise with
+/// the key saved by `ditfa login` (or the first-run sign-in), which is why it
+/// asks for the login screen like a first-party provider.
+pub fn create_ditfa_provider() -> ModelProviderInfo {
+    ModelProviderInfo {
+        requires_openai_auth: true,
+        http_headers: Some(HashMap::from([(
+            DITFA_CLIENT_HEADER.to_string(),
+            "cli".to_string(),
+        )])),
+        supports_standalone_web_search: true,
+        ..create_chat_provider(
+            DITFA_PROVIDER_NAME,
+            DITFA_API_BASE_URL,
+            DITFA_PROVIDER_ENV_KEY,
+            "Run `ditfa login`, or create an API key at https://chat.ditfa.com/api-keys and run `export DITFA_API_KEY=dt-...`.",
+        )
     }
 }
 
@@ -505,15 +533,7 @@ fn is_hosted_chat_provider_id(id: &str) -> bool {
 
 fn hosted_chat_providers() -> [(&'static str, ModelProviderInfo); 5] {
     [
-        (
-            DITFA_PROVIDER_ID,
-            create_chat_provider(
-                "Ditfa",
-                DITFA_API_BASE_URL,
-                DITFA_PROVIDER_ENV_KEY,
-                "Create an API key at https://chat.ditfa.com/api-keys, then run `export DITFA_API_KEY=dt-...`.",
-            ),
-        ),
+        (DITFA_PROVIDER_ID, create_ditfa_provider()),
         (
             ANTHROPIC_PROVIDER_ID,
             create_chat_provider(

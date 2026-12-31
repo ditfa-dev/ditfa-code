@@ -59,6 +59,7 @@ use crate::tools::router::ToolRouter;
 use crate::tools::router::ToolRouterParams;
 use ditfa_features::Feature;
 use ditfa_login::AuthManager;
+use ditfa_model_provider_info::WireApi;
 use ditfa_protocol::account::PlanType;
 use ditfa_protocol::config_types::WebSearchMode;
 use ditfa_protocol::dynamic_tools::DynamicToolNamespaceTool;
@@ -627,10 +628,17 @@ fn add_tool_sources(context: &CoreToolPlanContext<'_>, planned_tools: &mut Plann
     }
 }
 
+/// Chat Completions has no hosted search, so a chat provider's own endpoint is the only way to search.
+fn chat_provider_searches(turn_context: &TurnContext) -> bool {
+    let provider = turn_context.provider.info();
+    provider.wire_api == WireApi::Chat && provider.supports_standalone_web_search
+}
+
 fn standalone_web_search_enabled(turn_context: &TurnContext) -> bool {
     namespace_tools_enabled(turn_context)
         && turn_context.provider.capabilities().web_search
         && (turn_context.model_info.use_responses_lite
+            || chat_provider_searches(turn_context)
             || turn_context
                 .config
                 .features
@@ -765,8 +773,11 @@ fn add_core_utility_tools(context: &CoreToolPlanContext<'_>, planned_tools: &mut
         ));
     }
 
-    if environment_mode.has_environment() && turn_context.model_info.apply_patch_tool_type.is_some()
-    {
+    // A Responses server must support `custom` tools, so the model metadata decides there. The chat
+    // wire sends the same tool as an ordinary function, which every tool-calling model accepts.
+    let supports_apply_patch = turn_context.model_info.apply_patch_tool_type.is_some()
+        || turn_context.provider.info().wire_api == WireApi::Chat;
+    if environment_mode.has_environment() && supports_apply_patch {
         let include_environment_id = matches!(environment_mode, ToolEnvironmentMode::Multiple);
         planned_tools.add(ApplyPatchHandler::new(include_environment_id));
     }

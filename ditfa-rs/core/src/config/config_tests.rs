@@ -5762,7 +5762,7 @@ model = "gpt-project-local"
         .build()
         .await?;
 
-    assert_eq!(config.model, None);
+    assert_eq!(config.model.as_deref(), Some(AUTO_MODEL));
     assert!(
         config.startup_warnings.iter().any(|warning| {
             warning.contains("profile")
@@ -5829,6 +5829,7 @@ async fn responses_websocket_features_do_not_change_wire_api() -> std::io::Resul
         let mut entries = BTreeMap::new();
         entries.insert(feature_key.to_string(), true);
         let cfg = ConfigToml {
+            model_provider: Some("openai".to_string()),
             features: Some(FeaturesToml::from(entries)),
             ..Default::default()
         };
