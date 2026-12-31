@@ -87,6 +87,8 @@ pub enum DitfaAccountError {
     Expired,
     #[error("Too many attempts. Wait a minute, then try again.")]
     RateLimited,
+    #[error("No model is available for your AI apps. Open {DITFA_WEB_URL}/integrations.")]
+    NoModel,
     #[error("Couldn't reach Ditfa: {0}")]
     Network(String),
     #[error("Ditfa returned an unexpected response: {0}")]
@@ -287,6 +289,44 @@ pub async fn verify_ditfa_api_key(api_key: &str) -> Result<(), DitfaAccountError
     }
     let body = response.text().await.map_err(network)?;
     Err(DitfaAccountError::from_status(status, &body))
+}
+
+/// Where another AI app (Codex, Claude Code, Antigravity CLI) finds the user's
+/// Ditfa models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DitfaAppGateway {
+    /// Base URL ending in `/api/v1`.
+    pub base_url: String,
+    /// How many tokens the model behind the name `ditfa` can hold, when known.
+    pub context_window: Option<u64>,
+}
+
+/// Checks that the key works and that a model stands behind the name `ditfa`,
+/// so a problem is reported here and not inside the other app.
+pub async fn ditfa_app_gateway(api_key: &str) -> Result<DitfaAppGateway, DitfaAccountError> {
+    let base_url = api_base_url();
+    let response = client()
+        .get(format!("{base_url}/codex/models"))
+        .bearer_auth(api_key)
+        .header(DITFA_CLIENT_HEADER, "cli")
+        .send()
+        .await
+        .map_err(network)?;
+    let status = response.status();
+    let body = response.text().await.map_err(network)?;
+    if !status.is_success() {
+        return Err(DitfaAccountError::from_status(status, &body));
+    }
+    let catalog: Value = serde_json::from_str(&body)
+        .map_err(|err| DitfaAccountError::Unexpected(err.to_string()))?;
+    let model = catalog["models"]
+        .as_array()
+        .and_then(|models| models.iter().find(|model| model["slug"] == "ditfa"))
+        .ok_or(DitfaAccountError::NoModel)?;
+    Ok(DitfaAppGateway {
+        base_url,
+        context_window: model["context_window"].as_u64(),
+    })
 }
 
 /// Human-readable plan name, e.g. `pro` → `Pro`.

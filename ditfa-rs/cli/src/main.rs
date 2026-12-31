@@ -10,8 +10,12 @@ use ditfa_arg0::Arg0DispatchPaths;
 use ditfa_arg0::arg0_dispatch_or_else;
 use ditfa_chatgpt::apply_command::ApplyCommand;
 use ditfa_chatgpt::apply_command::run_apply_command;
+use ditfa_cli::AiApp;
+use ditfa_cli::AiAppCommand;
+use ditfa_cli::pass_app_args_through;
 use ditfa_cli::read_access_token_from_stdin;
 use ditfa_cli::read_api_key_from_stdin;
+use ditfa_cli::run_ai_app;
 use ditfa_cli::run_login_status;
 use ditfa_cli::run_login_with_access_token;
 use ditfa_cli::run_login_with_api_key;
@@ -133,6 +137,15 @@ enum Subcommand {
 
     /// Remove stored authentication credentials.
     Logout(LogoutCommand),
+
+    /// Open Codex on your Ditfa models, for this session only.
+    Codex(AiAppCommand),
+
+    /// Open Claude Code on your Ditfa models, for this session only.
+    Claude(AiAppCommand),
+
+    /// Open Antigravity CLI on your Ditfa models, for this session only.
+    Agy(AiAppCommand),
 
     /// Manage external MCP servers for Ditfa.
     Mcp(McpCli),
@@ -962,7 +975,7 @@ async fn cli_main(
         remote,
         mut interactive,
         subcommand,
-    } = MultitoolCli::parse();
+    } = MultitoolCli::parse_from(pass_app_args_through(std::env::args_os()));
 
     // Fold --enable/--disable into config overrides so they flow to all subcommands.
     let toggle_overrides = feature_toggles.to_overrides()?;
@@ -1386,6 +1399,30 @@ async fn cli_main(
                 root_config_overrides.clone(),
             );
             run_logout(logout_cli.config_overrides).await;
+        }
+        Some(Subcommand::Codex(command)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "codex",
+            )?;
+            run_ai_app(AiApp::Codex, command, root_config_overrides.clone()).await?;
+        }
+        Some(Subcommand::Claude(command)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "claude",
+            )?;
+            run_ai_app(AiApp::Claude, command, root_config_overrides.clone()).await?;
+        }
+        Some(Subcommand::Agy(command)) => {
+            reject_remote_mode_for_subcommand(
+                root_remote.as_deref(),
+                root_remote_auth_token_env.as_deref(),
+                "agy",
+            )?;
+            run_ai_app(AiApp::Agy, command, root_config_overrides.clone()).await?;
         }
         Some(Subcommand::Completion(completion_cli)) => {
             reject_remote_mode_for_subcommand(
@@ -2152,6 +2189,9 @@ fn unsupported_subcommand_name_for_strict_config(
         Some(Subcommand::App(_)) => Some("app"),
         Some(Subcommand::Login(_)) => Some("login"),
         Some(Subcommand::Logout(_)) => Some("logout"),
+        Some(Subcommand::Codex(_)) => Some("codex"),
+        Some(Subcommand::Claude(_)) => Some("claude"),
+        Some(Subcommand::Agy(_)) => Some("agy"),
         Some(Subcommand::Completion(_)) => Some("completion"),
         Some(Subcommand::Update) => Some("update"),
         Some(Subcommand::Cloud(_)) => Some("cloud"),
@@ -2995,6 +3035,14 @@ mod tests {
         .expect("parse");
 
         assert!(matches!(cli.subcommand, Some(Subcommand::Plugin(_))));
+    }
+
+    #[test]
+    fn ai_app_flags_are_not_read_as_ditfa_flags() {
+        let args = ["ditfa", "claude", "-c", "--model", "fa"].map(std::ffi::OsString::from);
+        let cli = MultitoolCli::try_parse_from(pass_app_args_through(args)).expect("parse");
+        assert!(cli.config_overrides.raw_overrides.is_empty());
+        assert!(matches!(cli.subcommand, Some(Subcommand::Claude(_))));
     }
 
     #[test]

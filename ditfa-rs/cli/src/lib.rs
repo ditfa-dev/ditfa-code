@@ -1,3 +1,4 @@
+mod ai_apps;
 pub(crate) mod debug_sandbox;
 mod exit_status;
 pub(crate) mod login;
@@ -9,6 +10,10 @@ use ditfa_utils_cli::CliConfigOverrides;
 use ditfa_utils_cli::ProfileV2Name;
 use std::path::PathBuf;
 
+pub use ai_apps::AiApp;
+pub use ai_apps::AiAppCommand;
+pub use ai_apps::pass_app_args_through;
+pub use ai_apps::run_ai_app;
 pub use debug_sandbox::run_command_under_landlock;
 pub use debug_sandbox::run_command_under_seatbelt;
 pub use debug_sandbox::run_command_under_windows_sandbox;
