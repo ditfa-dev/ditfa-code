@@ -101,7 +101,7 @@ main() {
       printf '\n%s is not on your PATH. Add this line to your shell profile:\n\n  export PATH="%s:$PATH"\n\n' "$INSTALL_DIR" "$INSTALL_DIR"
       ;;
   esac
-  printf 'Get started:\n  export DITFA_API_KEY=dt-...   # from https://chat.ditfa.com/api-keys\n  ditfa\n'
+  printf 'Get started:\n  ditfa login   # sign in with your browser\n  ditfa\n\nTo use an API key instead, set DITFA_API_KEY (https://chat.ditfa.com/api-keys).\n'
 }
 
 main "$@"
