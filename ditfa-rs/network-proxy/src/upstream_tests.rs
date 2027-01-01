@@ -46,7 +46,6 @@ fn generate_ca(common_name: &str) -> (String, KeyPair) {
 
 #[tokio::test]
 async fn mitm_upstream_client_trusts_startup_custom_ca() {
-    ensure_rustls_crypto_provider();
     let temp_dir = tempdir().unwrap();
     let startup_ca_path = temp_dir.path().join("startup-ca.pem");
     let managed_ca_path = temp_dir.path().join("managed-ca.pem");
@@ -66,11 +65,14 @@ async fn mitm_upstream_client_trusts_startup_custom_ca() {
     let server_cert = server_params.signed_by(&server_key, &issuer).unwrap();
     let server_cert = CertificateDer::from_pem_slice(server_cert.pem().as_bytes()).unwrap();
     let server_key = PrivateKeyDer::from_pem_slice(server_key.serialize_pem().as_bytes()).unwrap();
-    let mut server_config =
-        rustls::ServerConfig::builder_with_protocol_versions(rustls::ALL_VERSIONS)
-            .with_no_client_auth()
-            .with_single_cert(vec![server_cert], server_key)
-            .unwrap();
+    let mut server_config = rustls::ServerConfig::builder_with_provider(
+        ditfa_utils_rustls_provider::rustls_crypto_provider(),
+    )
+    .with_protocol_versions(rustls::ALL_VERSIONS)
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![server_cert], server_key)
+    .unwrap();
     server_config.alpn_protocols = vec![b"http/1.1".to_vec()];
 
     let env = HashMap::from([(

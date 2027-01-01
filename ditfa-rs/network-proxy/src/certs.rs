@@ -103,11 +103,14 @@ impl ManagedMitmCa {
             .context("failed to parse host cert PEM")?;
         let key = PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
             .context("failed to parse host key PEM")?;
-        let mut server_config =
-            rustls::ServerConfig::builder_with_protocol_versions(rustls::ALL_VERSIONS)
-                .with_no_client_auth()
-                .with_single_cert(vec![cert], key)
-                .context("failed to build rustls server config")?;
+        let mut server_config = rustls::ServerConfig::builder_with_provider(
+            ditfa_utils_rustls_provider::rustls_crypto_provider(),
+        )
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .context("failed to select TLS versions")?
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .context("failed to build rustls server config")?;
         server_config.alpn_protocols = vec![
             ApplicationProtocol::HTTP_2.as_bytes().to_vec(),
             ApplicationProtocol::HTTP_11.as_bytes().to_vec(),
