@@ -149,15 +149,14 @@ describe("DitfaExec", () => {
   it("resolves the package-layout binary and PATH directory", async () => {
     const { resolveNativePackage } = await import("../src/exec");
     const vendorRoot = mkdtempSync(path.join(tmpdir(), "ditfa-sdk-vendor-"));
-    const packageRoot = path.join(vendorRoot, "x86_64-unknown-linux-musl");
+    const packageRoot = path.join(vendorRoot, "x86_64-unknown-linux-gnu");
     const binDir = path.join(packageRoot, "bin");
     const pathDir = path.join(packageRoot, "ditfa-path");
     mkdirSync(binDir, { recursive: true });
     mkdirSync(pathDir, { recursive: true });
-    writeFileSync(path.join(packageRoot, "ditfa-package.json"), "{}");
     writeFileSync(path.join(binDir, "ditfa"), "");
 
-    expect(resolveNativePackage(vendorRoot, "x86_64-unknown-linux-musl", "ditfa")).toEqual({
+    expect(resolveNativePackage(vendorRoot, "x86_64-unknown-linux-gnu", "ditfa")).toEqual({
       executablePath: path.join(binDir, "ditfa"),
       pathDirs: [pathDir],
     });
@@ -166,14 +165,14 @@ describe("DitfaExec", () => {
   it("falls back to the legacy binary layout", async () => {
     const { resolveNativePackage } = await import("../src/exec");
     const vendorRoot = mkdtempSync(path.join(tmpdir(), "ditfa-sdk-vendor-"));
-    const packageRoot = path.join(vendorRoot, "x86_64-unknown-linux-musl");
+    const packageRoot = path.join(vendorRoot, "x86_64-unknown-linux-gnu");
     const binDir = path.join(packageRoot, "ditfa");
     const pathDir = path.join(packageRoot, "path");
     mkdirSync(binDir, { recursive: true });
     mkdirSync(pathDir, { recursive: true });
     writeFileSync(path.join(binDir, "ditfa"), "");
 
-    expect(resolveNativePackage(vendorRoot, "x86_64-unknown-linux-musl", "ditfa")).toEqual({
+    expect(resolveNativePackage(vendorRoot, "x86_64-unknown-linux-gnu", "ditfa")).toEqual({
       executablePath: path.join(binDir, "ditfa"),
       pathDirs: [pathDir],
     });

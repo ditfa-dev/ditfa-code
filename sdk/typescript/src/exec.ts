@@ -42,11 +42,11 @@ export type DitfaExecArgs = {
 
 const INTERNAL_ORIGINATOR_ENV = "DITFA_INTERNAL_ORIGINATOR_OVERRIDE";
 const TYPESCRIPT_SDK_ORIGINATOR = "ditfa_sdk_ts";
-const DITFA_NPM_NAME = "ditfa";
+const DITFA_NPM_NAME = "@ditfa/code";
 
 const PLATFORM_PACKAGE_BY_TARGET: Record<string, string> = {
-  "x86_64-unknown-linux-musl": "ditfa-linux-x64",
-  "aarch64-unknown-linux-musl": "ditfa-linux-arm64",
+  "x86_64-unknown-linux-gnu": "ditfa-linux-x64",
+  "aarch64-unknown-linux-gnu": "ditfa-linux-arm64",
   "x86_64-apple-darwin": "ditfa-darwin-x64",
   "aarch64-apple-darwin": "ditfa-darwin-arm64",
   "x86_64-pc-windows-msvc": "ditfa-win32-x64",
@@ -340,10 +340,10 @@ function findDitfaPath(): DitfaPathResolution {
     case "android":
       switch (arch) {
         case "x64":
-          targetTriple = "x86_64-unknown-linux-musl";
+          targetTriple = "x86_64-unknown-linux-gnu";
           break;
         case "arm64":
-          targetTriple = "aarch64-unknown-linux-musl";
+          targetTriple = "aarch64-unknown-linux-gnu";
           break;
         default:
           break;
@@ -416,7 +416,7 @@ export function resolveNativePackage(
 ): DitfaPathResolution | null {
   const packageRoot = path.join(vendorRoot, targetTriple);
   const packageBinaryPath = path.join(packageRoot, "bin", ditfaBinaryName);
-  if (isFile(packageBinaryPath) && isFile(path.join(packageRoot, "ditfa-package.json"))) {
+  if (isFile(packageBinaryPath)) {
     return {
       executablePath: packageBinaryPath,
       pathDirs: existingDirs(path.join(packageRoot, "ditfa-path")),
