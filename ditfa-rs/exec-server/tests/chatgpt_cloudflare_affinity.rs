@@ -167,9 +167,12 @@ impl TlsInterceptingProxy {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let address = listener.local_addr()?;
         let config = Arc::new(
-            rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-                .with_no_client_auth()
-                .with_single_cert(vec![material.server_cert], material.server_key)?,
+            rustls::ServerConfig::builder_with_provider(
+                ditfa_utils_rustls_provider::rustls_crypto_provider(),
+            )
+            .with_protocol_versions(&[&rustls::version::TLS13])?
+            .with_no_client_auth()
+            .with_single_cert(vec![material.server_cert], material.server_key)?,
         );
         let (request_tx, request_rx) = mpsc::channel();
         let thread = thread::spawn(move || {

@@ -149,10 +149,14 @@ fn spawn_tls13_test_server() -> Tls13TestServer {
         .expect("TLS test server should have a local address")
         .port();
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(vec![material.server_cert], material.server_key)
-            .expect("TLS 1.3 server config should be valid"),
+        rustls::ServerConfig::builder_with_provider(
+            ditfa_utils_rustls_provider::rustls_crypto_provider(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("rustls provider should support TLS 1.3")
+        .with_no_client_auth()
+        .with_single_cert(vec![material.server_cert], material.server_key)
+        .expect("TLS 1.3 server config should be valid"),
     );
     let (request_tx, request_rx) = mpsc::channel();
 
@@ -202,10 +206,14 @@ fn spawn_tls_intercepting_proxy() -> TlsInterceptingProxy {
         .expect("TLS intercepting proxy should have a local address")
         .port();
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_protocol_versions(&[&rustls::version::TLS13])
-            .with_no_client_auth()
-            .with_single_cert(vec![material.server_cert], material.server_key)
-            .expect("TLS intercepting proxy config should be valid"),
+        rustls::ServerConfig::builder_with_provider(
+            ditfa_utils_rustls_provider::rustls_crypto_provider(),
+        )
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .expect("rustls provider should support TLS 1.3")
+        .with_no_client_auth()
+        .with_single_cert(vec![material.server_cert], material.server_key)
+        .expect("TLS intercepting proxy config should be valid"),
     );
     let (request_tx, request_rx) = mpsc::channel();
 

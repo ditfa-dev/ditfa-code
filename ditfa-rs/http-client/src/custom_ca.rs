@@ -48,6 +48,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use ditfa_utils_rustls_provider::ensure_rustls_crypto_provider;
+use ditfa_utils_rustls_provider::rustls_crypto_provider;
 use rustls::ClientConfig;
 use rustls::RootCertStore;
 use rustls_pki_types::CertificateDer;
@@ -242,8 +243,6 @@ fn build_rustls_client_config_with_env(
 fn build_rustls_client_config(
     bundle: Option<&ConfiguredCaBundle>,
 ) -> Result<Arc<ClientConfig>, BuildCustomCaTransportError> {
-    ensure_rustls_crypto_provider();
-
     // Start from the platform roots so websocket callers keep the same baseline trust behavior
     // they would get from tungstenite's default rustls connector, then layer in the Ditfa custom
     // CA bundle on top when configured.
@@ -280,7 +279,9 @@ fn build_rustls_client_config(
     }
 
     Ok(Arc::new(
-        ClientConfig::builder()
+        ClientConfig::builder_with_provider(rustls_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .unwrap_or_else(|err| panic!("rustls crypto provider should support TLS: {err}"))
             .with_root_certificates(root_store)
             .with_no_client_auth(),
     ))

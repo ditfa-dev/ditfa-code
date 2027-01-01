@@ -147,9 +147,13 @@ async fn no_proxy_subprocess_probe() {
                 .add(CertificateDer::from(certificate))
                 .expect("proxy certificate should be trusted");
             Arc::new(
-                ClientConfig::builder()
-                    .with_root_certificates(roots)
-                    .with_no_client_auth(),
+                ClientConfig::builder_with_provider(
+                    ditfa_utils_rustls_provider::rustls_crypto_provider(),
+                )
+                .with_safe_default_protocol_versions()
+                .expect("default TLS versions should be supported")
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
             )
         } else {
             test_tls_configs().0
@@ -502,18 +506,24 @@ fn test_tls_configs() -> (Arc<ClientConfig>, TlsAcceptor, CertificateDer<'static
             .expect("test certificate should generate");
     let certificate = cert.der().clone();
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(signing_key.serialize_der()));
-    let server_config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![certificate.clone()], private_key)
-        .expect("test server config should build");
+    let server_config =
+        ServerConfig::builder_with_provider(ditfa_utils_rustls_provider::rustls_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions should be supported")
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], private_key)
+            .expect("test server config should build");
 
     let mut roots = RootCertStore::empty();
     roots
         .add(certificate.clone())
         .expect("test certificate should be trusted");
-    let client_config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let client_config =
+        ClientConfig::builder_with_provider(ditfa_utils_rustls_provider::rustls_crypto_provider())
+            .with_safe_default_protocol_versions()
+            .expect("default TLS versions should be supported")
+            .with_root_certificates(roots)
+            .with_no_client_auth();
 
     (
         Arc::new(client_config),

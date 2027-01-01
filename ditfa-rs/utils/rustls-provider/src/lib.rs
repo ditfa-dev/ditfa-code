@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::Once;
 
 const REQUIRED_SIGNATURE_SCHEME: rustls::SignatureScheme =
@@ -29,6 +30,15 @@ pub fn ensure_rustls_crypto_provider() {
             "installed rustls crypto provider must support {REQUIRED_SIGNATURE_SCHEME:?}"
         );
     });
+}
+
+/// Returns the process-wide rustls crypto provider, installing it first if needed.
+pub fn rustls_crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    ensure_rustls_crypto_provider();
+    let Some(provider) = rustls::crypto::CryptoProvider::get_default() else {
+        panic!("rustls crypto provider should be installed");
+    };
+    Arc::clone(provider)
 }
 
 fn provider_supports_required_signature_scheme(provider: &rustls::crypto::CryptoProvider) -> bool {

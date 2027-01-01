@@ -1,7 +1,7 @@
 use crate::connect_policy::TargetCheckedTcpConnector;
 use crate::connect_policy::is_non_public_target;
 use crate::state::NetworkProxyState;
-use ditfa_utils_rustls_provider::ensure_rustls_crypto_provider;
+use ditfa_utils_rustls_provider::rustls_crypto_provider;
 use rama_core::Layer;
 use rama_core::Service;
 use rama_core::error::BoxError;
@@ -253,9 +253,10 @@ fn build_http_connector(
     EstablishedClientConnection<HttpClientService<Body>, Request<Body>>,
     BoxError,
 > {
-    ensure_rustls_crypto_provider();
     let proxy = HttpProxyConnectorLayer::optional().into_layer(transport);
-    let client_config = rustls::ClientConfig::builder_with_protocol_versions(rustls::ALL_VERSIONS)
+    let client_config = rustls::ClientConfig::builder_with_provider(rustls_crypto_provider())
+        .with_protocol_versions(rustls::ALL_VERSIONS)
+        .unwrap_or_else(|err| panic!("rustls crypto provider should support TLS: {err}"))
         .with_root_certificates(tls_root_store)
         .with_no_client_auth();
     let tls_config = TlsConnectorDataBuilder::from(client_config)
