@@ -1,7 +1,7 @@
 {
   "name": "@ditfa/code",
   "version": "0.0.0-dev",
-  "description": "Ditfa Code: a multi-provider AI coding agent for your terminal (Ditfa, OpenAI, Anthropic, Gemini, OpenRouter, DeepSeek, Ollama, LM Studio).",
+  "description": "Ditfa Code CLI: an AI coding agent for your terminal. Reads your codebase, edits files and runs commands with your approval. Ditfa, OpenAI, Claude, Gemini or local models.",
   "license": "Apache-2.0",
   "bin": {
     "ditfa": "bin/ditfa.js"
@@ -25,13 +25,21 @@
   },
   "keywords": [
     "ditfa",
+    "ditfa-code",
     "ai",
-    "agent",
+    "ai-agent",
     "coding-agent",
-    "cli",
+    "ai-coding-agent",
+    "coding-assistant",
     "terminal",
+    "cli",
+    "developer-tools",
+    "code-review",
+    "mcp",
+    "llm",
     "openai",
     "anthropic",
+    "claude",
     "gemini",
     "openrouter",
     "deepseek",

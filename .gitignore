@@ -15,8 +15,6 @@ build/
 out/
 storybook-static/
 
-# ignore README for publishing
-ditfa-cli/README.md
 
 # ignore Nix derivation results
 result
