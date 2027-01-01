@@ -15,7 +15,6 @@ build/
 out/
 storybook-static/
 
-
 # ignore Nix derivation results
 result
 
