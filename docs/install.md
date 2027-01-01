@@ -36,7 +36,7 @@ With Node.js 18 or newer you can use npm instead:
 npm install -g @ditfa/code
 ```
 
-If you installed `@ditfa/cli` before, remove it first: `npm uninstall -g @ditfa/cli`.
+If you still have the old `@ditfa/cli` package installed, remove it first: `npm uninstall -g @ditfa/cli`.
 
 Archives for every platform are on the
 [releases page](https://github.com/ditfa-dev/ditfa-code/releases/latest).

@@ -41,7 +41,7 @@ npm install -g @ditfa/code
 ditfa --version
 ```
 
-If you installed `@ditfa/cli` before, remove it first: `npm uninstall -g @ditfa/cli`.
+If you still have the old `@ditfa/cli` package installed, remove it first: `npm uninstall -g @ditfa/cli`.
 
 ### Manual download
 

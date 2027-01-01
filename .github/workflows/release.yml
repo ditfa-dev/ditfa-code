@@ -184,7 +184,7 @@ jobs:
 
   npm:
     name: Publish to npm
-    timeout-minutes: 20
+    timeout-minutes: 45
     needs: [version, publish]
     runs-on: ubuntu-24.04
     if: needs.version.outputs.prerelease == 'false'
@@ -200,25 +200,16 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
-      - name: Check for npm credentials
-        id: auth
-        env:
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: |
-          if [ -z "$NPM_TOKEN" ]; then
-            echo "::notice::NPM_TOKEN is not set; skipping npm publish. GitHub Release assets are live."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          fi
+      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@11
       - name: Download release archives
-        if: steps.auth.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release download "$TAG" --dir dist --pattern 'ditfa-*'
       - name: Build and publish packages
-        if: steps.auth.outputs.enabled == 'true'
         env:
+          # npm uses trusted publishing where a package has it, and this token otherwise.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           VERSION: ${{ needs.version.outputs.version }}
         run: node ditfa-cli/scripts/publish-npm.mjs --dist dist --version "$VERSION"
