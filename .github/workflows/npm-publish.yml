@@ -20,7 +20,7 @@ concurrency:
 jobs:
   npm:
     name: Publish to npm
-    timeout-minutes: 20
+    timeout-minutes: 45
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -28,20 +28,24 @@ jobs:
     env:
       TAG: ${{ inputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+      # Trusted publishing (OIDC) needs npm 11.5.1 or newer; Node 22 ships npm 10.
+      - name: Update npm
+        run: npm install -g npm@11
       - name: Download and verify release archives
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$TAG" --dir dist --pattern 'ditfa-*' --pattern SHA256SUMS
-          cd dist && sha256sum -c SHA256SUMS
+          cd dist && tr -d '\r' < SHA256SUMS | sha256sum -c -
       - name: Build and publish packages
         env:
+          # npm uses trusted publishing where a package has it, and this token otherwise.
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: node ditfa-cli/scripts/publish-npm.mjs --dist dist --version "${TAG#v}"
