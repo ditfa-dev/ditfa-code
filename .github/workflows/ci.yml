@@ -72,7 +72,7 @@ jobs:
         with:
           workspaces: ditfa-rs
           shared-key: test
-      - uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2
+      - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2
         with:
           tool: cargo-nextest
       - name: Provider, transport and config tests
