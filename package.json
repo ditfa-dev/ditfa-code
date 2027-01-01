@@ -8,7 +8,7 @@
     "write-hooks-schema": "cargo run --manifest-path ./ditfa-rs/Cargo.toml -p ditfa-hooks --bin write_hooks_schema_fixtures"
   },
   "devDependencies": {
-    "prettier": "^3.5.3"
+    "prettier": "^3.10.3"
   },
   "resolutions": {
     "@modelcontextprotocol/sdk": "1.26.0",
