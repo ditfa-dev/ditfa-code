@@ -1302,7 +1302,7 @@ async fn plugins_popup_remote_section_fallback_states_when_remote_plugin_disable
         Loading Shared with me plugins...  This updates when shared plugins finish loading.
 
         Workspace unavailable.
-        Workspace unavailable  Sign in to ChatGPT to load workspace plugins.
+        Workspace unavailable  Sign in to Ditfa to load workspace plugins.
 
         OpenAI Curated marketplace.
         No OpenAI Curated plugins available  No OpenAI Curated plugins available.

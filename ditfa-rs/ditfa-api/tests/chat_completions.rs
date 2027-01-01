@@ -107,21 +107,34 @@ fn models_response() -> ResponseTemplate {
 }
 
 async fn collect_text(client: &ChatCompletionsClient<ReqwestTransport>, model: &str) -> String {
+    collect(client, model).await.0
+}
+
+/// Returns the answer and the model used in place of an unknown one.
+async fn collect(
+    client: &ChatCompletionsClient<ReqwestTransport>,
+    model: &str,
+) -> (String, Option<String>) {
     let mut stream = client
         .stream_request(request(model), ChatCompletionsOptions::default())
         .await
         .expect("stream should start");
     let mut text = String::new();
     let mut completed = false;
+    let mut substitute = None;
     while let Some(event) = stream.next().await {
         match event.expect("stream event") {
             ResponseEvent::OutputTextDelta(delta) => text.push_str(&delta),
             ResponseEvent::Completed { .. } => completed = true,
+            ResponseEvent::ModelSubstituted { requested, used } => {
+                assert_eq!(requested, model);
+                substitute = Some(used);
+            }
             _ => {}
         }
     }
     assert!(completed, "stream should complete");
-    text
+    (text, substitute)
 }
 
 fn body_of(request: &Request) -> Value {
@@ -222,7 +235,8 @@ async fn auto_model_uses_first_listed_model() {
         Arc::new(BearerAuth),
     );
     // The second turn reuses the discovered model instead of listing again.
-    assert_eq!(collect_text(&client, "auto").await, "ok");
+    // `auto` asks for a choice, so it is not reported as a substitution.
+    assert_eq!(collect(&client, "auto").await, ("ok".to_string(), None));
     assert_eq!(collect_text(&client, "auto").await, "ok");
 
     let received = server.received_requests().await.expect("requests");
@@ -267,9 +281,10 @@ async fn unknown_model_falls_back_to_an_available_one() {
         provider(&base_url),
         Arc::new(BearerAuth),
     );
-    assert_eq!(collect_text(&client, "gpt-5.5").await, "fallback ok");
-    // Remembered: the next turn goes straight to the substitute.
-    assert_eq!(collect_text(&client, "gpt-5.5").await, "fallback ok");
+    let expected = ("fallback ok".to_string(), Some("ditfa-pro".to_string()));
+    assert_eq!(collect(&client, "gpt-5.5").await, expected);
+    // Remembered: the next turn goes straight to the substitute, and still says so.
+    assert_eq!(collect(&client, "gpt-5.5").await, expected);
 
     let received = server.received_requests().await.expect("requests");
     let completions = received

@@ -39,6 +39,9 @@ struct ApplyJob {
     diff_override: Option<String>,
 }
 
+/// `ditfa login` stores an API key, which the cloud task backend does not accept.
+const CLOUD_UNAVAILABLE: &str = "'ditfa cloud' does not work with Ditfa accounts yet. Run 'ditfa' to work on this computer instead.";
+
 struct BackendContext {
     backend: Arc<dyn ditfa_cloud_tasks_client::CloudBackend>,
     base_url: String,
@@ -91,9 +94,7 @@ async fn init_backend(user_agent_suffix: &str) -> anyhow::Result<BackendContext>
     let auth = match auth {
         Some(auth) => auth,
         None => {
-            eprintln!(
-                "Not signed in. Please run 'ditfa login' to sign in with ChatGPT, then re-run 'ditfa cloud'."
-            );
+            eprintln!("{CLOUD_UNAVAILABLE}");
             std::process::exit(1);
         }
     };
@@ -103,9 +104,7 @@ async fn init_backend(user_agent_suffix: &str) -> anyhow::Result<BackendContext>
     }
 
     if !auth.uses_ditfa_backend() {
-        eprintln!(
-            "Not signed in. Please run 'ditfa login' to sign in with ChatGPT, then re-run 'ditfa cloud'."
-        );
+        eprintln!("{CLOUD_UNAVAILABLE}");
         std::process::exit(1);
     }
 

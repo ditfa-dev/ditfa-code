@@ -630,6 +630,7 @@ pub(crate) fn spawn_chat_stream(
     tool_map: ChatToolMap,
     idle_timeout: Duration,
     telemetry: Option<Arc<dyn SseTelemetry>>,
+    substitution: Option<ResponseEvent>,
 ) -> ResponseStream {
     let upstream_request_id = stream_response
         .headers
@@ -638,6 +639,11 @@ pub(crate) fn spawn_chat_stream(
         .map(str::to_string);
     let (tx_event, rx_event) = mpsc::channel::<Result<ResponseEvent, ApiError>>(1600);
     tokio::spawn(async move {
+        if let Some(event) = substitution
+            && tx_event.send(Ok(event)).await.is_err()
+        {
+            return;
+        }
         process_chat_sse(
             stream_response.bytes,
             tx_event,

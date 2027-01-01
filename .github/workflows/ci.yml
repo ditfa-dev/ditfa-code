@@ -86,6 +86,11 @@ jobs:
           -p ditfa-app-server-protocol
       - name: Core configuration tests
         run: "cargo nextest run --no-fail-fast -p ditfa-core --lib 'config::'"
+      - name: Core chat provider tests
+        env:
+          # Same stack size as `just test`.
+          RUST_MIN_STACK: "8388608"
+        run: "cargo nextest run --no-fail-fast -p ditfa-core --test all 'chat_completions::'"
 
   build:
     name: Build (${{ matrix.os }})
@@ -118,6 +123,8 @@ jobs:
           [ -f "$bin.exe" ] && bin="$bin.exe"
           "$bin" --version
           "$bin" --help > /dev/null
+          # A reader that closes early must not make the command fail (pipefail is on).
+          "$bin" completion zsh | head -1
 
   brand:
     name: Naming check
