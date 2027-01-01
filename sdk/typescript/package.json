@@ -48,7 +48,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "@types/jest": "^29.5.14",
     "@types/node": "^20.19.18",
-    "eslint": "^9.36.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.1.8",
     "eslint-plugin-jest": "^29.18.3",
     "eslint-plugin-node-import": "^1.2.0",
