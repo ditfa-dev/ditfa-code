@@ -1,6 +1,7 @@
 use crate::auth::SharedAuthProvider;
 use crate::chat::build_chat_request;
 use crate::chat::spawn_chat_stream;
+use crate::common::ResponseEvent;
 use crate::common::ResponseStream;
 use crate::common::ResponsesApiRequest;
 use crate::endpoint::session::EndpointSession;
@@ -203,7 +204,12 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
         let replay_reasoning = replay_reasoning && request.model == requested_model;
 
         match self
-            .stream_once(&request, headers.clone(), replay_reasoning)
+            .stream_once(
+                &request,
+                &requested_model,
+                headers.clone(),
+                replay_reasoning,
+            )
             .await
         {
             Err(err) if request.model == requested_model && is_model_not_found(&err) => {
@@ -216,8 +222,13 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
                 );
                 remember_model(&substitute_key, &fallback);
                 request.model = fallback;
-                self.stream_once(&request, headers, /*replay_reasoning*/ false)
-                    .await
+                self.stream_once(
+                    &request,
+                    &requested_model,
+                    headers,
+                    /*replay_reasoning*/ false,
+                )
+                .await
             }
             result => result,
         }
@@ -226,6 +237,7 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
     async fn stream_once(
         &self,
         request: &ResponsesApiRequest,
+        requested_model: &str,
         headers: HeaderMap,
         replay_reasoning: bool,
     ) -> Result<ResponseStream, ApiError> {
@@ -241,11 +253,17 @@ impl<T: HttpTransport> ChatCompletionsClient<T> {
                 );
             })
             .await?;
+        let substituted =
+            request.model != requested_model && !requested_model.eq_ignore_ascii_case(AUTO_MODEL);
         Ok(spawn_chat_stream(
             stream_response,
             tool_map,
             self.session.provider().stream_idle_timeout,
             self.sse_telemetry.clone(),
+            substituted.then(|| ResponseEvent::ModelSubstituted {
+                requested: requested_model.to_string(),
+                used: request.model.clone(),
+            }),
         ))
     }
 }

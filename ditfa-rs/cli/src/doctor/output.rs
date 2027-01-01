@@ -1680,12 +1680,12 @@ Run ditfa doctor without --summary for detailed diagnostics.
     #[test]
     fn redact_detail_preserves_secret_presence_booleans() {
         assert_eq!(
-            redact_detail("stored ChatGPT tokens: true"),
-            "stored ChatGPT tokens: true"
+            redact_detail("stored account tokens: true"),
+            "stored account tokens: true"
         );
         assert_eq!(
-            redact_detail("stored ChatGPT tokens: false"),
-            "stored ChatGPT tokens: false"
+            redact_detail("stored account tokens: false"),
+            "stored account tokens: false"
         );
     }
 

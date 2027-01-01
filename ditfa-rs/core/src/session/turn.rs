@@ -2281,6 +2281,18 @@ async fn try_run_sampling_request(
                         .store(true, Ordering::Relaxed);
                 }
             }
+            ResponseEvent::ModelSubstituted { requested, used } => {
+                if !turn_context
+                    .server_model_warning_emitted
+                    .swap(true, Ordering::Relaxed)
+                {
+                    let message = format!(
+                        "Model `{requested}` is not available from this provider, so `{used}` was used instead. Check the model name you chose."
+                    );
+                    sess.send_event(&turn_context, EventMsg::Warning(WarningEvent { message }))
+                        .await;
+                }
+            }
             ResponseEvent::ModelVerifications(verifications) => {
                 if !turn_context
                     .model_verification_emitted

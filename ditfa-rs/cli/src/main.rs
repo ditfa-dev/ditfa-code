@@ -1430,7 +1430,7 @@ async fn cli_main(
                 root_remote_auth_token_env.as_deref(),
                 "completion",
             )?;
-            print_completion(completion_cli);
+            print_completion(completion_cli)?;
         }
         Some(Subcommand::Update) => {
             reject_remote_mode_for_subcommand(
@@ -1787,13 +1787,13 @@ async fn load_exec_server_remote_auth_provider(
 
     let auth = load_exec_server_remote_auth(
         config,
-        "remote exec-server registration requires ChatGPT authentication or API key authentication; run `ditfa login` or set DITFA_API_KEY",
+        "remote exec-server registration requires signing in; run `ditfa login` or set DITFA_API_KEY",
     )
     .await?;
 
     if !is_supported_exec_server_remote_auth(&auth) {
         anyhow::bail!(
-            "remote exec-server registration requires ChatGPT authentication or API key authentication; Agent Identity auth requires --use-agent-identity-auth"
+            "remote exec-server registration does not support the current sign-in; run `ditfa login` or set DITFA_API_KEY (Agent Identity auth requires --use-agent-identity-auth)"
         );
     }
 
@@ -2565,10 +2565,18 @@ fn merge_interactive_cli_flags(interactive: &mut TuiCli, subcommand_cli: TuiCli)
         .extend(config_overrides.raw_overrides);
 }
 
-fn print_completion(cmd: CompletionCommand) {
+fn print_completion(cmd: CompletionCommand) -> std::io::Result<()> {
     let mut app = MultitoolCli::command();
     let name = "ditfa";
-    generate(cmd.shell, &mut app, name, &mut std::io::stdout());
+    // `generate` panics on write errors, so write the script here instead.
+    let mut script = Vec::new();
+    generate(cmd.shell, &mut app, name, &mut script);
+    let mut stdout = std::io::stdout();
+    match stdout.write_all(&script).and_then(|()| stdout.flush()) {
+        // The reader closed early, for example `ditfa completion zsh | head`.
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]

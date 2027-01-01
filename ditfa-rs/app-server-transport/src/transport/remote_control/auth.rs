@@ -43,7 +43,7 @@ pub(super) async fn load_remote_control_auth(
             if reloaded {
                 return Err(io::Error::new(
                     ErrorKind::PermissionDenied,
-                    "remote control requires ChatGPT authentication",
+                    "remote control requires a Ditfa account session",
                 ));
             }
             auth_manager.reload().await;
@@ -64,7 +64,7 @@ pub(super) async fn load_remote_control_auth(
     if !auth.uses_ditfa_backend() {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
-            "remote control requires ChatGPT authentication; API key auth is not supported",
+            "remote control requires a Ditfa account session; API key auth, which `ditfa login` sets up, is not supported",
         ));
     }
 

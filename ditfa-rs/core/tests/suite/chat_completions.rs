@@ -5,11 +5,17 @@ use core_test_support::responses::sse_response;
 use core_test_support::skip_if_no_network;
 use core_test_support::test_ditfa::TestDitfaHarness;
 use core_test_support::test_ditfa::test_ditfa;
+use core_test_support::wait_for_event;
 use ditfa_model_provider_info::WireApi;
+use ditfa_protocol::protocol::EventMsg;
+use ditfa_protocol::protocol::Op;
+use ditfa_protocol::user_input::UserInput;
 use pretty_assertions::assert_eq;
 use serde_json::Value;
 use serde_json::json;
 use wiremock::Mock;
+use wiremock::Request;
+use wiremock::ResponseTemplate;
 use wiremock::matchers::method;
 use wiremock::matchers::path_regex;
 
@@ -120,5 +126,71 @@ async fn chat_model_edits_with_apply_patch_and_keeps_its_history() -> Result<()>
         assert_eq!(second[first.len() + 1]["role"], "tool");
         assert_eq!(second[first.len() + 1]["tool_call_id"], "call_1");
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unknown_chat_model_warns_about_the_substitute() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let builder = test_ditfa()
+        .with_model("no-such-model")
+        .with_config(|config| {
+            config.model_provider.name = "Test chat server".to_string();
+            config.model_provider.wire_api = WireApi::Chat;
+            config.model_provider.supports_websockets = false;
+        });
+    let harness = Box::pin(TestDitfaHarness::with_auto_env_builder(builder)).await?;
+    Mock::given(method("GET"))
+        .and(path_regex(".*/models$"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({ "data": [{ "id": "real-model" }] })),
+        )
+        .with_priority(1)
+        .mount(harness.server())
+        .await;
+    Mock::given(method("POST"))
+        .and(path_regex(".*/chat/completions$"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            if body["model"] == "real-model" {
+                sse_response(chat_sse(&[json!({ "id": "c1", "choices": [{
+                    "delta": { "content": "Done." },
+                    "finish_reason": "stop",
+                }] })]))
+            } else {
+                ResponseTemplate::new(404)
+                    .set_body_json(json!({ "error": { "code": "model_not_found" } }))
+            }
+        })
+        .mount(harness.server())
+        .await;
+
+    let ditfa = &harness.test().ditfa;
+    ditfa
+        .submit(Op::UserInput {
+            items: vec![UserInput::Text {
+                text: "hi".to_string(),
+                text_elements: Vec::new(),
+            }],
+            final_output_json_schema: None,
+            responsesapi_client_metadata: None,
+            additional_context: Default::default(),
+            thread_settings: Default::default(),
+        })
+        .await?;
+
+    let warning = wait_for_event(ditfa, |event| {
+        matches!(event, EventMsg::Warning(warning) if warning.message.contains("no-such-model"))
+    })
+    .await;
+    let EventMsg::Warning(warning) = warning else {
+        unreachable!("wait_for_event returned another event");
+    };
+    assert_eq!(
+        warning.message,
+        "Model `no-such-model` is not available from this provider, so `real-model` was used instead. Check the model name you chose."
+    );
+    wait_for_event(ditfa, |event| matches!(event, EventMsg::TurnComplete(_))).await;
     Ok(())
 }
