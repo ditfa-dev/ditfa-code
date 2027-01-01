@@ -12,6 +12,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const PLATFORMS = [
@@ -21,7 +22,7 @@ const PLATFORMS = [
   { target: "aarch64-apple-darwin", name: "ditfa-darwin-arm64", os: "darwin", cpu: "arm64" },
   { target: "x86_64-pc-windows-msvc", name: "ditfa-win32-x64", os: "win32", cpu: "x64" },
   // npm rejects the unscoped name as spam, so this one lives in our organization.
-  { target: "aarch64-pc-windows-msvc", name: "@ditfa/cli-win32-arm64", os: "win32", cpu: "arm64" },
+  { target: "aarch64-pc-windows-msvc", name: "@ditfa/code-win32-arm64", os: "win32", cpu: "arm64" },
 ];
 
 function parseArgs(argv) {
@@ -44,13 +45,28 @@ function run(command, args, cwd) {
 // A version can be published only once, so a retry skips what an earlier run finished.
 function isPublished(name, version) {
   try {
-    const found = execFileSync("npm", ["view", `${name}@${version}`, "version"], {
+    const found = execFileSync("npm", ["view", `${name}@${version}`, "version", "--prefer-online"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
     });
     return found.trim() === version;
   } catch {
     return false;
+  }
+}
+
+// npm makes a version visible some minutes after accepting it, and the launcher must not
+// go live before the packages it installs.
+async function waitUntilPublished(names, version) {
+  const deadline = Date.now() + 25 * 60_000;
+  for (const name of names) {
+    while (!isPublished(name, version)) {
+      if (Date.now() > deadline) {
+        throw new Error(`${name}@${version} is still not on npm; publish again later`);
+      }
+      console.log(`waiting for ${name}@${version}`);
+      await sleep(15_000);
+    }
   }
 }
 
@@ -94,6 +110,7 @@ for (const platform of PLATFORMS) {
         version,
         description: `The ${platform.os}-${platform.cpu} binary for the Ditfa Code CLI.`,
         license: launcher.license,
+        homepage: launcher.homepage,
         repository: launcher.repository,
         os: [platform.os],
         cpu: [platform.cpu],
@@ -102,6 +119,10 @@ for (const platform of PLATFORMS) {
       null,
       2,
     )}\n`,
+  );
+  writeFileSync(
+    path.join(dir, "README.md"),
+    `# ${platform.name}\n\nDo not install this package directly: it only holds the ${platform.os}-${platform.cpu} binary of the Ditfa Code CLI. Install [\`${launcher.name}\`](https://www.npmjs.com/package/${launcher.name}) instead: \`npm install -g ${launcher.name}\`.\n`,
   );
   publish(dir, dryRun);
   published.push(platform.name);
@@ -115,7 +136,7 @@ const main = path.join(work, "ditfa");
 mkdirSync(main);
 cpSync(path.join(root, "bin"), path.join(main, "bin"), { recursive: true });
 cpSync(path.join(repoRoot, "LICENSE"), path.join(main, "LICENSE"));
-cpSync(path.join(repoRoot, "README.md"), path.join(main, "README.md"));
+cpSync(path.join(root, "README.md"), path.join(main, "README.md"));
 const { devDependencies: _dev, packageManager: _pm, ...manifest } = launcher;
 writeFileSync(
   path.join(main, "package.json"),
@@ -130,18 +151,6 @@ writeFileSync(
     2,
   )}\n`,
 );
+if (!dryRun) await waitUntilPublished(published, version);
 publish(main, dryRun);
-// The package was called `@ditfa/cli` up to 0.1.5. Both own the `ditfa` command, so npm
-// refuses to install the new one beside the old one.
-if (!dryRun) {
-  try {
-    run("npm", [
-      "deprecate",
-      "@ditfa/cli",
-      `Renamed to ${launcher.name}. Run: npm uninstall -g @ditfa/cli && npm install -g ${launcher.name}`,
-    ]);
-  } catch {
-    console.warn("could not mark @ditfa/cli as renamed");
-  }
-}
 console.log(`published ${launcher.name}@${version} with ${published.join(", ")}`);

@@ -3030,7 +3030,11 @@ fn standalone_release_cache_details(details: &mut Vec<String>) {
     let InstallMethod::Standalone { release_dir, .. } = &context.method else {
         return;
     };
-    let Some(releases_dir) = release_dir.parent() else {
+    // The install script puts a single binary in a shared directory: no cache to count.
+    let Some(releases_dir) = release_dir
+        .parent()
+        .filter(|dir| dir.file_name().is_some_and(|name| name == "releases"))
+    else {
         return;
     };
     let Ok(entries) = std::fs::read_dir(&releases_dir) else {

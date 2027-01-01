@@ -326,10 +326,10 @@ impl HistoryCell for SessionHeaderHistoryCell {
 
         let make_row = |spans: Vec<Span<'static>>| Line::from(spans);
 
-        // Title line rendered inside the box: ">_ OpenAI Ditfa (vX)"
+        // Title line rendered inside the box: ">_ Ditfa Code (vX)"
         let title_spans: Vec<Span<'static>> = vec![
             Span::from(">_ ").dim(),
-            Span::from("OpenAI Ditfa").bold(),
+            Span::from("Ditfa Code").bold(),
             Span::from(" ").dim(),
             Span::from(format!("(v{})", self.version)).dim(),
         ];
@@ -400,7 +400,7 @@ impl HistoryCell for SessionHeaderHistoryCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         let mut lines = vec![
-            Line::from(format!("OpenAI Ditfa (v{})", self.version)),
+            Line::from(format!("Ditfa Code (v{})", self.version)),
             Line::from(format!(
                 "model: {}{}",
                 self.model,

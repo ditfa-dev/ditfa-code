@@ -45,7 +45,8 @@ pub enum InstallMethod {
         /// such as
         /// `~/.ditfa/packages/standalone/releases/0.111.0-x86_64-unknown-linux-musl`.
         /// Package-layout installs use the package root that contains `bin/`,
-        /// `ditfa-resources/`, and `ditfa-path/`.
+        /// `ditfa-resources/`, and `ditfa-path/`. Binaries placed by
+        /// `scripts/install/install.{sh,ps1}` use the directory they are in.
         release_dir: AbsolutePathBuf,
         /// The bundled resource directory for managed dependencies.
         resources_dir: Option<AbsolutePathBuf>,
@@ -74,12 +75,20 @@ impl InstallContext {
         method_override: Option<InstallMethod>,
     ) -> Self {
         let ditfa_home = ditfa_utils_home_dir::find_ditfa_home().ok();
-        Self::from_exe_with_ditfa_home(
+        let mut context = Self::from_exe_with_ditfa_home(
             is_macos,
             current_exe,
             method_override,
             ditfa_home.as_deref(),
-        )
+        );
+        if context.method == InstallMethod::Other
+            && let Some(method) = current_exe
+                .zip(installer_dir())
+                .and_then(|(exe_path, dir)| installer_install_method(exe_path, &dir))
+        {
+            context.method = method;
+        }
+        context
     }
 
     fn from_exe_with_ditfa_home(
@@ -254,6 +263,31 @@ fn standalone_install_method(
     })
 }
 
+/// Where `scripts/install/install.{sh,ps1}` puts the binary. Keep in sync with them.
+fn installer_dir() -> Option<PathBuf> {
+    if let Some(dir) = std::env::var_os("DITFA_INSTALL_DIR").filter(|dir| !dir.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    if cfg!(windows) {
+        Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Programs\Ditfa\bin"))
+    } else {
+        Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/bin"))
+    }
+}
+
+fn installer_install_method(exe_path: &Path, installer_dir: &Path) -> Option<InstallMethod> {
+    // Resolving links keeps a development build linked from there out.
+    let release_dir = canonical_absolute_path(exe_path)?.parent()?;
+    if release_dir != canonical_absolute_path(installer_dir)? {
+        return None;
+    }
+    Some(InstallMethod::Standalone {
+        release_dir,
+        resources_dir: None,
+        platform: standalone_platform(),
+    })
+}
+
 fn canonical_absolute_path(path: &Path) -> Option<AbsolutePathBuf> {
     let canonical_path = std::fs::canonicalize(path).ok()?;
     AbsolutePathBuf::from_absolute_path(canonical_path).ok()
@@ -329,6 +363,27 @@ mod tests {
             context.bundled_resource(TEST_RESOURCE_NAME),
             Some(canonical_resources_dir.join(TEST_RESOURCE_NAME))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn detects_binary_placed_by_the_install_script() -> std::io::Result<()> {
+        let installer_dir = tempfile::tempdir()?;
+        let other_dir = tempfile::tempdir()?;
+        let exe_path = installer_dir.path().join("ditfa");
+        fs::write(&exe_path, "")?;
+
+        assert_eq!(
+            installer_install_method(&exe_path, installer_dir.path()),
+            Some(InstallMethod::Standalone {
+                release_dir: AbsolutePathBuf::from_absolute_path(
+                    installer_dir.path().canonicalize()?
+                )?,
+                resources_dir: None,
+                platform: standalone_platform(),
+            })
+        );
+        assert_eq!(installer_install_method(&exe_path, other_dir.path()), None);
         Ok(())
     }
 
