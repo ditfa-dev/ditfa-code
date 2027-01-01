@@ -12,7 +12,7 @@ npm install -g @ditfa/code
 
 Requires Node.js 18 or newer. Runs on macOS, Linux and Windows, on x64 and arm64.
 
-If you installed `@ditfa/cli` before, remove it first: `npm uninstall -g @ditfa/cli`.
+If you still have the old `@ditfa/cli` package installed, remove it first: `npm uninstall -g @ditfa/cli`.
 
 ## First run
 
