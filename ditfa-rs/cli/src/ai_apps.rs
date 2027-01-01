@@ -210,7 +210,9 @@ pub async fn run_ai_app(
     let name = app.command();
     let label = app.label();
     let Some(program) = find_program(name, &std::env::var_os("PATH").unwrap_or_default()) else {
-        anyhow::bail!("{label} is not installed. Install it, then run `ditfa {name}` again.");
+        anyhow::bail!(
+            "{label} was not found: no `{name}` on your PATH. Install it, or if you already have it, open a terminal where `{name}` runs (with nvm, switch to the Node version it was installed with), then run `ditfa {name}` again."
+        );
     };
 
     let config = load_config_or_exit(config_overrides).await;

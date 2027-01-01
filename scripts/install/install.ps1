@@ -56,7 +56,18 @@ try {
     Expand-Archive -Path (Join-Path $Temp $Archive) -DestinationPath $Extracted -Force
     New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
     Get-ChildItem -Path $Extracted -Filter "*.exe" | ForEach-Object {
-        Copy-Item -Path $_.FullName -Destination (Join-Path $InstallDir $_.Name) -Force
+        # Windows locks a running .exe but lets it be renamed, which `ditfa update` needs.
+        $Dest = Join-Path $InstallDir $_.Name
+        Copy-Item -Path $_.FullName -Destination "$Dest.new" -Force
+        if (Test-Path $Dest) {
+            $Old = "$Dest.$([System.Guid]::NewGuid()).old"
+            Move-Item -Path $Dest -Destination $Old
+        }
+        Move-Item -Path "$Dest.new" -Destination $Dest
+    }
+    # Fails for a copy that is still running; the next install removes it.
+    Get-ChildItem -Path $InstallDir -Filter "ditfa*.exe.*.old" | ForEach-Object {
+        Remove-Item -Path $_.FullName -Force -ErrorAction SilentlyContinue
     }
 
     $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -72,8 +83,10 @@ try {
     Write-Step "Installed $Installed to $InstallDir"
     Write-Host ""
     Write-Host "Get started:"
-    Write-Host '  $env:DITFA_API_KEY = "dt-..."   # from https://chat.ditfa.com/api-keys'
+    Write-Host "  ditfa login   # sign in with your browser"
     Write-Host "  ditfa"
+    Write-Host ""
+    Write-Host "To use an API key instead, set DITFA_API_KEY (https://chat.ditfa.com/api-keys)."
 } finally {
     Remove-Item -Recurse -Force $Temp -ErrorAction SilentlyContinue
 }
