@@ -46,7 +46,6 @@ fn generate_ca(common_name: &str) -> (String, KeyPair) {
 
 #[tokio::test]
 async fn mitm_upstream_client_trusts_startup_custom_ca() {
-    ensure_rustls_crypto_provider();
     let temp_dir = tempdir().unwrap();
     let startup_ca_path = temp_dir.path().join("startup-ca.pem");
     let managed_ca_path = temp_dir.path().join("managed-ca.pem");
