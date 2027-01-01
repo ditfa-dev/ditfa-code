@@ -87,6 +87,9 @@ jobs:
       - name: Core configuration tests
         run: "cargo nextest run --no-fail-fast -p ditfa-core --lib 'config::'"
       - name: Core chat provider tests
+        env:
+          # Same stack size as `just test`.
+          RUST_MIN_STACK: "8388608"
         run: "cargo nextest run --no-fail-fast -p ditfa-core --test all 'chat_completions::'"
 
   build:
